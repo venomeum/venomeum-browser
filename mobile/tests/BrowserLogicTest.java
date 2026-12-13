@@ -104,6 +104,27 @@ public class BrowserLogicTest {
         eq("zoom clamp low", BrowserLogic.clampTextZoom(50), 85);
         eq("zoom clamp high", BrowserLogic.clampTextZoom(300), 150);
         eq("zoom in range", BrowserLogic.clampTextZoom(125), 125);
+        // v0.3.0 Via-style UI helpers
+        eq("monogram two words", BrowserLogic.monogramFor("Add bookmark", ""), "AB");
+        eq("monogram one word", BrowserLogic.monogramFor("Venomeum", "https://venomeum.github.io/"), "V");
+        eq("monogram from host", BrowserLogic.monogramFor("Home", "https://www.example.com/a"), "EC");
+        eq("monogram empty", BrowserLogic.monogramFor("", "about:home"), "✌");
+        eq("monogram extensions", BrowserLogic.monogramFor("Extensions", "venomeum://extensions"), "E");
+        eq("settings match label", BrowserLogic.settingsMatches("cook", "Cookies", "On"), true);
+        eq("settings match value", BrowserLogic.settingsMatches("duck", "Search engine", "duckduckgo"), true);
+        eq("settings match case", BrowserLogic.settingsMatches("GENERAL", "General", "x"), true);
+        eq("settings no match", BrowserLogic.settingsMatches("zzz", "General", "x"), false);
+        eq("settings empty query", BrowserLogic.settingsMatches("", "General", "x"), true);
+        eq("settings null query", BrowserLogic.settingsMatches(null, "General", "x"), true);
+        eq("menu pages 20", BrowserLogic.menuPageCount(20), 2);
+        eq("menu pages 10", BrowserLogic.menuPageCount(10), 1);
+        eq("menu pages 11", BrowserLogic.menuPageCount(11), 2);
+        eq("menu page start", BrowserLogic.menuPageStart(1), 10);
+        eq("menu page end clamp", BrowserLogic.menuPageEnd(1, 20), 20);
+        eq("menu page end partial", BrowserLogic.menuPageEnd(1, 15), 15);
+        eq("quick rows 18/6", BrowserLogic.quickLinkRows(18, 6), 3);
+        eq("quick grid even 18/6", BrowserLogic.quickGridEven(18, 6), true);
+        eq("quick grid uneven 17/6", BrowserLogic.quickGridEven(17, 6), false);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

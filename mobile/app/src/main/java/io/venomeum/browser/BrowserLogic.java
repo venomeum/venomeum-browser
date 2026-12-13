@@ -227,4 +227,52 @@ public final class BrowserLogic {
     public static int clampTextZoom(int pct) {
         return Math.max(85, Math.min(150, pct));
     }
+
+    // ---------- v0.3.0: Via-style UI helpers ----------
+    /** One/two-letter monochrome monogram for a shortcut or tab row. */
+    public static String monogramFor(String label, String url) {
+        String src = label == null ? "" : label.trim();
+        if (src.isEmpty() || src.equalsIgnoreCase("Home")) {
+            String h = hostOf(url == null ? "" : url);
+            if (h.startsWith("www.")) h = h.substring(4);
+            src = h;
+        }
+        StringBuilder letters = new StringBuilder();
+        for (String word : src.split("[^A-Za-z0-9]+")) {
+            if (!word.isEmpty()) letters.append(Character.toUpperCase(word.charAt(0)));
+            if (letters.length() >= 2) break;
+        }
+        if (letters.length() == 0) return "✌";
+        // Single long word: first letter only keeps the circle calm.
+        if (letters.length() == 1) return letters.toString();
+        return letters.toString();
+    }
+
+    /** Settings search: case-insensitive match on label or current value. */
+    public static boolean settingsMatches(String query, String label, String value) {
+        if (query == null || query.trim().isEmpty()) return true;
+        String q = query.trim().toLowerCase();
+        return (label != null && label.toLowerCase().contains(q))
+            || (value != null && value.toLowerCase().contains(q));
+    }
+
+    /** Menu sheet paging: 5x2 grid = 10 actions per page. */
+    public static int menuPageCount(int itemCount) {
+        if (itemCount <= 0) return 1;
+        return (itemCount + 9) / 10;
+    }
+    public static int menuPageStart(int page) { return Math.max(0, page) * 10; }
+    public static int menuPageEnd(int page, int itemCount) {
+        return Math.min(itemCount, menuPageStart(page) + 10);
+    }
+
+    /** Quick-link grid: 6 columns, rows needed for n shortcuts. */
+    public static int quickLinkRows(int count, int columns) {
+        if (count <= 0 || columns <= 0) return 0;
+        return (count + columns - 1) / columns;
+    }
+    /** True when the grid fills its last row exactly (no empty right space). */
+    public static boolean quickGridEven(int count, int columns) {
+        return count > 0 && columns > 0 && count % columns == 0;
+    }
 }

@@ -2,6 +2,7 @@ package io.venomeum.browser;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -20,7 +21,10 @@ import android.os.Environment;
 import android.view.Gravity;
 import android.view.Window;
 import android.view.WindowManager;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.LayoutInflater;
 import android.os.Message;
 import android.view.View;
@@ -67,7 +71,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.2.1 — original clean-room WebView browser.
+ * Venomeum Browser v0.3.0 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -103,6 +107,7 @@ public class MainActivity extends Activity {
     FrameLayout container;
     LinearLayout homeView;
     EditText address;
+    EditText homeSearch;
     Button tabsBtn, refreshBtn, siteBtn, privateBadge;
     String pendingUrl; boolean pendingIncognito; // tab-limit pending link buffer
     // Private-tab per-site overrides: session-only, never persisted.
@@ -174,10 +179,27 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    // v0.3.0 Via-style chrome: address row + standardized 5-button toolbar
+    // (Back / Forward / Home / Tabs badge / Menu), each 48dp, evenly spaced.
+    TextView iconBtn(String glyph, String desc) {
+        TextView b = new TextView(this);
+        b.setText(glyph); b.setTextColor(INK); b.setTextSize(20);
+        b.setGravity(Gravity.CENTER);
+        b.setContentDescription(desc);
+        b.setBackground(box(Color.TRANSPARENT, Color.TRANSPARENT, 8));
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
+        return b;
+    }
+
     void buildUi() {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
+        // Gesture/navigation inset padding: chrome never clips at screen edge.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(0, 0, 0, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
 
         container = new FrameLayout(this);
         container.setLayoutParams(new LinearLayout.LayoutParams(
@@ -186,28 +208,49 @@ public class MainActivity extends Activity {
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setVisibility(View.GONE);
 
+        // Address row: site icon, PRIVATE badge, pill address, refresh/stop.
+        LinearLayout addressRow = new LinearLayout(this);
+        addressRow.setOrientation(LinearLayout.HORIZONTAL);
+        addressRow.setBackgroundColor(SURFACE2);
+        addressRow.setGravity(Gravity.CENTER_VERTICAL);
+        addressRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+        siteBtn = btn("◉");
+        siteBtn.setContentDescription("Site controls");
+        siteBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        privateBadge = btn("PRIVATE");
+        privateBadge.setTextSize(10); privateBadge.setVisibility(View.GONE);
+        address = new EditText(this);
+        address.setHint("Search or type URL");
+        address.setHintTextColor(MUTED); address.setTextColor(INK);
+        address.setBackground(box(BG2, BORDER, 24)); // pill, 1px #262626
+        address.setSingleLine(true);
+        address.setPadding(dp(16), dp(8), dp(16), dp(8));
+        address.setImeOptions(EditorInfo.IME_ACTION_GO);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        alp.setMargins(dp(6), 0, dp(6), 0);
+        address.setLayoutParams(alp);
+        refreshBtn = btn("↻");
+        refreshBtn.setContentDescription("Reload or stop");
+        refreshBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        addressRow.addView(siteBtn); addressRow.addView(privateBadge);
+        addressRow.addView(address); addressRow.addView(refreshBtn);
+
+        // Standardized 5-button toolbar.
         toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setBackgroundColor(SURFACE2);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = btn("◀"), fwd = btn("▶"), home = btn("⌂");
-        refreshBtn = btn("↻");
-        address = new EditText(this);
-        address.setHint("Search or type URL");
-        address.setHintTextColor(MUTED); address.setTextColor(INK);
-        address.setBackground(box(BG2, BORDER, 8)); address.setSingleLine(true);
-        address.setImeOptions(EditorInfo.IME_ACTION_GO);
-        address.setLayoutParams(new LinearLayout.LayoutParams(0,
-            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        tabsBtn = btn("1");
-        Button menu = btn("☰");
-        siteBtn = btn("◉"); // per-site control sheet trigger (v0.2.0)
-        siteBtn.setContentDescription("Site controls");
-        privateBadge = btn("PRIVATE");
-        privateBadge.setTextSize(10); privateBadge.setVisibility(View.GONE);
+        toolbar.setPadding(dp(4), 0, dp(4), 0);
+        TextView back = iconBtn("‹", "Back");
+        TextView fwd = iconBtn("›", "Forward");
+        TextView home = iconBtn("⌂", "Home");
+        tabsBtn = btn("1"); // rounded-square badge with open-tab count
+        tabsBtn.setContentDescription("Tabs");
+        tabsBtn.setTextSize(14);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        tabsBtn.setLayoutParams(tlp);
+        TextView menu = iconBtn("☰", "Menu");
         toolbar.addView(back); toolbar.addView(fwd); toolbar.addView(home);
-        toolbar.addView(siteBtn); toolbar.addView(privateBadge);
-        toolbar.addView(address); toolbar.addView(refreshBtn);
         toolbar.addView(tabsBtn); toolbar.addView(menu);
 
         back.setOnClickListener(v -> { Tab t = cur(); if (t != null && t.wv.canGoBack()) t.wv.goBack(); });
@@ -226,76 +269,171 @@ public class MainActivity extends Activity {
             address.clearFocus();
             return true;
         });
-        address.setOnFocusChangeListener((v, focus) -> { if (focus) address.selectAll(); });
+        address.setOnFocusChangeListener((v, focus) -> {
+            if (focus) address.selectAll();
+            address.setBackground(box(BG2, focus ? INK : BORDER, 24));
+        });
 
+        LinearLayout chrome = new LinearLayout(this);
+        chrome.setOrientation(LinearLayout.VERTICAL);
+        chrome.addView(addressRow); chrome.addView(toolbar);
         boolean top = prefs.getBoolean("toolbar_top", false);
         // 1px divider keeps chrome distinct from bright web pages (v0.2.0)
-        if (top) { root.addView(toolbar); root.addView(divider()); root.addView(progress); root.addView(container); }
-        else { root.addView(container); root.addView(progress); root.addView(divider()); root.addView(toolbar); }
+        if (top) { root.addView(chrome); root.addView(divider()); root.addView(progress); root.addView(container); }
+        else { root.addView(container); root.addView(progress); root.addView(divider()); root.addView(chrome); }
         setContentView(root);
+        root.requestApplyInsets();
     }
 
+    // v0.3.0 Via-style start page: minimal top bar, centered mark, pill
+    // search, dense 6-column monogram quick-link grid (18 = even 3 rows).
     void rebuildHome() {
         if (homeView != null) container.removeView(homeView);
         homeView = new LinearLayout(this);
         homeView.setOrientation(LinearLayout.VERTICAL);
-        homeView.setBackgroundColor(BG); // motif only here/About/empty, never behind page content
-        homeView.setGravity(Gravity.CENTER_HORIZONTAL);
+        homeView.setBackgroundColor(BG); // motif only here/About/empty
         ScrollView scroll = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(16), dp(8), dp(16), dp(24));
+
+        // Minimal top bar: search trigger | Homepage | QR
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        TextView searchIcon = iconBtn("⌕", "Search");
+        searchIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView homepageLabel = tv("Homepage", 15, INK);
+        homepageLabel.setGravity(Gravity.CENTER);
+        homepageLabel.setLayoutParams(new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView qr = iconBtn("▣", "QR scanner");
+        qr.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        searchIcon.setOnClickListener(v -> { if (homeSearch != null) homeSearch.requestFocus(); });
+        qr.setOnClickListener(v -> qrScan());
+        topBar.addView(searchIcon); topBar.addView(homepageLabel); topBar.addView(qr);
+        col.addView(topBar);
+
         try (InputStream is = getAssets().open("halftone-motif.jpg")) {
             Bitmap bmp = BitmapFactory.decodeStream(is);
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(bmp);
-            iv.setLayoutParams(new LinearLayout.LayoutParams(420, 420));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(150), dp(150));
+            ilp.gravity = Gravity.CENTER_HORIZONTAL;
+            ilp.setMargins(0, dp(18), 0, dp(6));
+            iv.setLayoutParams(ilp);
             col.addView(iv);
         } catch (Exception ignored) {}
-        col.addView(tv("VENOMEUM BROWSER", 22, INK));
-        col.addView(tv("Lightweight · private · extension-lite", 13, MUTED));
-        EditText search = new EditText(this);
-        search.setHint("Search or type URL");
-        search.setHintTextColor(MUTED); search.setTextColor(INK);
-        search.setBackgroundColor(SURFACE); search.setSingleLine(true);
-        search.setImeOptions(EditorInfo.IME_ACTION_GO);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(32, 24, 32, 24);
-        search.setLayoutParams(lp);
-        search.setOnEditorActionListener((v, a, e) -> {
-            loadIn(cur(), BrowserLogic.normalizeInput(search.getText().toString(), engine()));
+        TextView brand = tv("VENOMEUM", 20, INK);
+        brand.setGravity(Gravity.CENTER); brand.setPadding(0, 0, 0, 0);
+        col.addView(brand);
+        TextView sub = tv("Lightweight · private · extension-lite", 12, MUTED);
+        sub.setGravity(Gravity.CENTER); sub.setPadding(0, dp(2), 0, dp(14));
+        col.addView(sub);
+
+        homeSearch = new EditText(this);
+        homeSearch.setHint("Search or type URL");
+        homeSearch.setHintTextColor(MUTED); homeSearch.setTextColor(INK);
+        homeSearch.setBackground(box(BG2, BORDER, 24)); // pill, 1px #262626
+        homeSearch.setSingleLine(true);
+        homeSearch.setPadding(dp(18), dp(10), dp(18), dp(10));
+        homeSearch.setImeOptions(EditorInfo.IME_ACTION_GO);
+        homeSearch.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        homeSearch.setOnFocusChangeListener((v, focus) ->
+            homeSearch.setBackground(box(BG2, focus ? INK : BORDER, 24)));
+        homeSearch.setOnEditorActionListener((v, a, e) -> {
+            loadIn(cur(), BrowserLogic.normalizeInput(homeSearch.getText().toString(), engine()));
             return true;
         });
-        col.addView(search);
-        col.addView(tv("Quick links", 15, INK));
-        GridLayout grid = new GridLayout(this);
-        grid.setColumnCount(3);
+        col.addView(homeSearch);
+
+        TextView ql = tv("Quick links", 13, MUTED);
+        ql.setPadding(0, dp(18), 0, dp(8));
+        ql.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        col.addView(ql);
+
         String[][] links = {
             {"Venomeum", "https://venomeum.github.io/"},
             {"Wallet", "https://github.com/venomeum/venomeum-wallet"},
             {"GitHub", "https://github.com/venomeum"},
-            {"DuckDuckGo", "https://duckduckgo.com/"},
-            {"Wikipedia", "https://en.wikipedia.org/"},
+            {"Search", "https://duckduckgo.com/"},
+            {"Wiki", "https://en.wikipedia.org/"},
             {"Extensions", "venomeum://extensions"},
+            {"Browser", "https://github.com/venomeum/venomeum-browser"},
+            {"Arc", "https://testnet.arcscan.app"},
+            {"Robinhood", "https://explorer.testnet.chain.robinhood.com"},
+            {"LitVM", "https://explorer.testnet.liteforge.zeeve.net"},
+            {"DogeOS", "https://dogeos-testnet.l2scan.co"},
+            {"Faucet", "https://faucet.circle.com"},
+            {"DogeTap", "https://faucet.testnet.dogeos.com"},
+            {"Sepolia", "https://sepolia.etherscan.io"},
+            {"BaseSep", "https://sepolia.basescan.org"},
+            {"Solana", "https://explorer.solana.com/?cluster=devnet"},
+            {"Zora", "https://zora.co/@venomeum"},
+            {"Mint", "https://venomeum.github.io/mint.html"},
         };
-        for (String[] l : links) {
-            Button b = btn(l[0]);
-            b.setOnClickListener(v -> {
-                if (l[1].equals("venomeum://extensions")) extensionsDialog();
-                else loadIn(cur(), l[1]);
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(6);
+        grid.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < links.length; i++) {
+            final String label = links[i][0], url = links[i][1];
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.setPadding(0, dp(6), 0, dp(6));
+            cell.setContentDescription(label);
+            TextView mono = new TextView(this);
+            mono.setText(BrowserLogic.monogramFor(label, url));
+            mono.setTextColor(INK); mono.setTextSize(15);
+            mono.setGravity(Gravity.CENTER);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(SURFACE);
+            circle.setStroke(Math.max(1, dp(1) / 2), BORDER);
+            mono.setBackground(circle);
+            mono.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+            TextView lab = new TextView(this);
+            lab.setText(label); lab.setTextColor(MUTED); lab.setTextSize(10);
+            lab.setGravity(Gravity.CENTER); lab.setSingleLine(true);
+            lab.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            lab.setPadding(0, dp(4), 0, 0);
+            cell.addView(mono); cell.addView(lab);
+            GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
+                GridLayout.spec(i / 6), GridLayout.spec(i % 6, 1f));
+            glp.width = 0;
+            glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            cell.setLayoutParams(glp);
+            cell.setOnClickListener(v -> {
+                if (url.equals("venomeum://extensions")) extensionsDialog();
+                else loadIn(cur(), url);
             });
-            grid.addView(b);
+            grid.addView(cell);
         }
         col.addView(grid);
+
         JSONArray favs = loadArray("favorites");
         if (favs.length() > 0) {
-            col.addView(tv("Favorites (long-press to remove)", 15, INK));
+            TextView fh = tv("Favorites (long-press to remove)", 13, MUTED);
+            fh.setPadding(0, dp(18), 0, dp(8));
+            fh.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.addView(fh);
             for (int i = 0; i < favs.length(); i++) {
                 JSONObject o = favs.optJSONObject(i);
                 if (o == null) continue;
                 final int idx = i;
                 Button b = btn(o.optString("title", o.optString("url")));
+                b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+                blp.setMargins(0, dp(3), 0, dp(3));
+                b.setLayoutParams(blp);
                 b.setOnClickListener(v -> loadIn(cur(), o.optString("url")));
                 b.setOnLongClickListener(v -> {
                     JSONArray a = loadArray("favorites"); a.remove(idx);
@@ -528,7 +666,7 @@ public class MainActivity extends Activity {
         homeView.setVisibility(cur().home ? View.VISIBLE : View.GONE);
         address.setText(cur().home ? "" : cur().url);
         cur().lastUsed = System.currentTimeMillis();
-        tabsBtn.setText((cur().incognito ? "◐ " : "") + tabs.size());
+        tabsBtn.setText(String.valueOf(tabs.size()));
         privateBadge.setVisibility(cur().incognito ? View.VISIBLE : View.GONE);
         siteBtn.setText(cur().incognito ? "◐"
             : cur().url.startsWith("https://") ? "◉"
@@ -687,96 +825,266 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
+    // v0.3.0 translucent overlay tab switcher: compact rows over dimmed page.
     void tabsDialog() {
+        Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(BG2); col.setPadding(dp(12), dp(12), dp(12), dp(12));
+        col.setBackgroundColor(Color.parseColor("#E6121212")); // ~90% scrim surface
+        col.setPadding(dp(16), dp(16), dp(16), dp(12));
         TextView head = tv("Tabs (" + tabs.size() + "/" + MAX_TABS + " total, normal + private)", 15, INK);
         head.setPadding(0, 0, 0, dp(8)); col.addView(head);
         if (pendingUrl != null) {
             TextView pend = tv("Pending link opens when a tab closes:\n" + pendingUrl, 12, MUTED);
-            pend.setBackground(box(SURFACE, BORDER, 8)); col.addView(pend);
+            pend.setBackground(box(SURFACE, BORDER, 8));
+            pend.setPadding(dp(10), dp(8), dp(10), dp(8));
+            col.addView(pend);
         }
         ScrollView scroll = new ScrollView(this);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        AlertDialog[] holder = new AlertDialog[1];
         for (int i = 0; i < tabs.size(); i++) {
             final int idx = i; Tab t = tabs.get(i);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            GradientDrawable bg = box(i == current ? SURFACE : SURFACE2,
-                t.incognito ? Color.parseColor("#4A4A4A") : BORDER, 8);
+            row.setPadding(dp(8), dp(6), dp(4), dp(6));
+            GradientDrawable bg = box(i == current ? SURFACE : Color.TRANSPARENT,
+                t.incognito ? Color.parseColor("#4A4A4A") : Color.TRANSPARENT, 8);
             if (t.incognito) bg.setStroke(Math.max(1, dp(1) / 2),
                 Color.parseColor("#4A4A4A"), dp(6), dp(4)); // dashed = private
             row.setBackground(bg);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.setMargins(0, dp(4), 0, dp(4)); row.setLayoutParams(rlp);
-            TextView label = tv((i == current ? "● " : "○ ")
-                + (t.incognito ? "◐ PRIVATE · " : "") + t.title + "\n" + t.url, 13, INK);
-            label.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            label.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); showTab(idx); });
-            Button close = btn("✕");
-            close.setOnClickListener(v -> {
-                if (holder[0] != null) holder[0].dismiss();
-                closeTab(idx);
-            });
-            row.addView(label); row.addView(close);
+            rlp.setMargins(0, dp(2), 0, dp(2)); row.setLayoutParams(rlp);
+
+            TextView mono = new TextView(this);
+            mono.setText(BrowserLogic.monogramFor(t.title, t.url));
+            mono.setTextColor(INK); mono.setTextSize(13);
+            mono.setGravity(Gravity.CENTER);
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(SURFACE2);
+            circle.setStroke(Math.max(1, dp(1) / 2), BORDER);
+            mono.setBackground(circle);
+            mono.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
+            row.addView(mono);
+
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams tlp2 = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tlp2.setMargins(dp(12), 0, dp(8), 0);
+            texts.setLayoutParams(tlp2);
+            TextView title = new TextView(this);
+            title.setText((t.incognito ? "◐ PRIVATE · " : "") + t.title);
+            title.setTextColor(i == current ? INK : MUTED);
+            title.setTextSize(14); title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (i == current) title.setTypeface(null, android.graphics.Typeface.BOLD);
+            TextView url = new TextView(this);
+            url.setText(t.url); url.setTextColor(MUTED); url.setTextSize(11);
+            url.setSingleLine(true);
+            url.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(title); texts.addView(url);
+            row.addView(texts);
+
+            TextView close = iconBtn("✕", "Close tab");
+            close.setTextSize(16);
+            close.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+            close.setOnClickListener(v -> { dlg.dismiss(); closeTab(idx); });
+            row.addView(close);
+            row.setOnClickListener(v -> { dlg.dismiss(); showTab(idx); });
             list.addView(row);
         }
-        scroll.addView(list); col.addView(scroll);
+        scroll.addView(list);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        col.addView(scroll);
+
+        // Centered + above bottom bar, plus private-tab action.
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        Button nt = btn("+ New tab"), np = btn("+ Private"), done = btn("Done");
-        nt.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); newTab(false, "about:home"); });
-        np.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); newTab(true, "about:home"); });
-        done.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); });
-        actions.addView(nt); actions.addView(np); actions.addView(done);
+        actions.setGravity(Gravity.CENTER);
+        TextView plus = iconBtn("+", "New tab");
+        plus.setTextSize(28);
+        plus.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(52)));
+        plus.setOnClickListener(v -> { dlg.dismiss(); newTab(false, "about:home"); });
+        Button np = btn("+ Private");
+        np.setOnClickListener(v -> { dlg.dismiss(); newTab(true, "about:home"); });
+        actions.addView(plus); actions.addView(np);
         col.addView(actions);
-        holder[0] = new AlertDialog.Builder(this).setView(col).create();
-        holder[0].show();
+
+        dlg.setContentView(col);
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT);
+            w.setDimAmount(0.85f);
+        }
+        dlg.show();
     }
 
+    // v0.3.0 slide-up menu sheet: #1A1A1A, 5x2 grid, 2 pages with dots +
+    // swipe, Exit + dismiss chevron. All actions wired to existing features.
     void menuDialog() {
         Tab t = cur();
-        String[] items = {
-            "New tab", "New private tab", "Close tab",
-            "Bookmark this page", "Add to favorites", "Bookmarks", "History", "Downloads",
-            "Per-site settings", "Extensions (extension-lite)", "Find in page",
-            "Share", "Copy link", "Open externally", "QR scan (intent)",
-            "Desktop mode: " + (prefs.getBoolean("desktop_default", false) ? "ON" : "OFF"),
-            "Dark web content: " + (prefs.getBoolean("dark_web", false) ? "ON" : "OFF"),
-            "Blocked on this page: " + (t == null ? 0 : t.blocked),
-            "Settings", "About Venomeum Browser"
+        // {glyph, label, action-id}
+        String[][] actions = {
+            {"⚙", "Settings", "settings"}, {"◧", "Extensions", "extensions"},
+            {"☆", "Add bookmark", "bookmark"}, {"↻", "Reload", "reload"},
+            {"⇪", "Share", "share"}, {"⌫", "Clear data", "clear"},
+            {"◷", "History", "history"}, {"⌕", "Find in page", "find"},
+            {"♥", "Save", "save"}, {"▭", "Desktop site", "desktop"},
+            // page 2
+            {"+", "New tab", "newtab"}, {"◐", "Private tab", "private"},
+            {"✕", "Close tab", "closetab"}, {"☰", "Bookmarks", "bookmarks"},
+            {"↓", "Downloads", "downloads"}, {"⧉", "Copy link", "copy"},
+            {"↗", "Open externally", "external"}, {"▣", "QR scan", "qr"},
+            {"◑", "Dark web", "dark"}, {"◉", "Site controls", "site"},
         };
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser")
-            .setItems(items, (d, w) -> {
-                switch (w) {
-                    case 0: newTab(false, "about:home"); break;
-                    case 1: newTab(true, "about:home"); break;
-                    case 2: closeTab(current); break;
-                    case 3: addToList("bookmarks"); break;
-                    case 4: addToList("favorites"); break;
-                    case 5: listDialog("Bookmarks", "bookmarks"); break;
-                    case 6: listDialog("History", "history"); break;
-                    case 7: listDialog("Downloads", "downloads"); break;
-                    case 8: perSiteSheet(); break;
-                    case 9: extensionsDialog(); break;
-                    case 10: findDialog(); break;
-                    case 11: sharePage(); break;
-                    case 12: copyLink(); break;
-                    case 13: if (t != null && !t.home) confirmExternal(t.url); break;
-                    case 14: qrScan(); break;
-                    case 15: togglePref("desktop_default"); if (t != null && !t.home) { applySiteSettings(t, t.url); t.wv.reload(); } break;
-                    case 16: togglePref("dark_web"); if (t != null && !t.home) t.wv.reload(); break;
-                    case 17: toast("Blocked " + (t == null ? 0 : t.blocked) + " ad/tracker requests on this page"); break;
-                    case 18: settingsDialog(); break;
-                    case 19: aboutDialog(); break;
+        Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackground(box(Color.parseColor("#1A1A1A"), BORDER, 16));
+        sheet.setPadding(dp(12), dp(14), dp(12), dp(10));
+
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(5);
+        sheet.addView(grid);
+
+        TextView dots = tv("● ○", 12, MUTED);
+        dots.setGravity(Gravity.CENTER);
+        dots.setPadding(0, dp(8), 0, dp(4));
+        sheet.addView(dots);
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        TextView exit = iconBtn("⏻", "Exit");
+        exit.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(48)));
+        TextView blocked = tv("Blocked here: " + (t == null ? 0 : t.blocked), 11, MUTED);
+        blocked.setGravity(Gravity.CENTER);
+        blocked.setLayoutParams(new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView dismiss = iconBtn("⌄", "Dismiss");
+        dismiss.setLayoutParams(new LinearLayout.LayoutParams(dp(52), dp(48)));
+        exit.setOnClickListener(v -> { dlg.dismiss(); finish(); });
+        dismiss.setOnClickListener(v -> dlg.dismiss());
+        bottom.addView(exit); bottom.addView(blocked); bottom.addView(dismiss);
+        sheet.addView(bottom);
+
+        int[] page = {0};
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            grid.removeAllViews();
+            int start = BrowserLogic.menuPageStart(page[0]);
+            int end = BrowserLogic.menuPageEnd(page[0], actions.length);
+            for (int i = start; i < end; i++) {
+                final String id = actions[i][2];
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                cell.setPadding(0, dp(8), 0, dp(8));
+                cell.setContentDescription(actions[i][1]);
+                TextView glyph = new TextView(this);
+                glyph.setText(actions[i][0]);
+                glyph.setTextColor(INK); glyph.setTextSize(20);
+                glyph.setGravity(Gravity.CENTER);
+                glyph.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(36)));
+                TextView lab = new TextView(this);
+                lab.setText(actions[i][1]);
+                lab.setTextColor(MUTED); lab.setTextSize(10);
+                lab.setGravity(Gravity.CENTER); lab.setSingleLine(true);
+                lab.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                cell.addView(glyph); cell.addView(lab);
+                GridLayout.LayoutParams glp = new GridLayout.LayoutParams(
+                    GridLayout.spec((i - start) / 5), GridLayout.spec((i - start) % 5, 1f));
+                glp.width = 0;
+                glp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                cell.setLayoutParams(glp);
+                cell.setOnClickListener(v -> { dlg.dismiss(); menuAction(id); });
+                grid.addView(cell);
+            }
+            dots.setText(page[0] == 0 ? "● ○" : "○ ●");
+        };
+        render[0].run();
+        dots.setOnClickListener(v -> {
+            page[0] = (page[0] + 1) % BrowserLogic.menuPageCount(actions.length);
+            render[0].run();
+        });
+        float[] downX = {0};
+        sheet.setOnTouchListener((v, ev) -> {
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) downX[0] = ev.getX();
+            if (ev.getAction() == MotionEvent.ACTION_UP) {
+                float dx = ev.getX() - downX[0];
+                if (Math.abs(dx) > dp(48)) {
+                    int pages = BrowserLogic.menuPageCount(actions.length);
+                    page[0] = dx < 0 ? Math.min(pages - 1, page[0] + 1)
+                                     : Math.max(0, page[0] - 1);
+                    render[0].run();
+                    return true;
                 }
-            }).show();
+            }
+            return false;
+        });
+
+        dlg.setContentView(sheet);
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+    void menuAction(String id) {
+        Tab t = cur();
+        switch (id) {
+            case "settings": settingsDialog(); break;
+            case "extensions": extensionsDialog(); break;
+            case "bookmark": addToList("bookmarks"); break;
+            case "save": addToList("favorites"); break;
+            case "reload": if (t != null && !t.home) t.wv.reload(); break;
+            case "share": sharePage(); break;
+            case "clear":
+                new AlertDialog.Builder(this).setTitle("Clear browsing data?")
+                    .setMessage("History, cookies, cache and site data will be cleared. Bookmarks, favorites and extensions stay.")
+                    .setPositiveButton("Clear", (d, w) -> clearData())
+                    .setNegativeButton("Cancel", null).show();
+                break;
+            case "history": listDialog("History", "history"); break;
+            case "find": findDialog(); break;
+            case "desktop":
+                if (t != null && !t.home && !BrowserLogic.isInternalUrl(t.url)) {
+                    String origin = BrowserLogic.originOf(t.url);
+                    boolean now = siteBool(t, "desktop", origin,
+                        prefs.getBoolean("desktop_default", false));
+                    setSiteBool(t, "desktop", origin, !now);
+                    applySiteSettings(t, t.url); t.wv.reload();
+                    toast("Desktop site " + (!now ? "ON" : "OFF") + " for this site");
+                } else {
+                    togglePref("desktop_default");
+                    toast("Desktop mode " + (prefs.getBoolean("desktop_default", false) ? "ON" : "OFF"));
+                }
+                break;
+            case "newtab": newTab(false, "about:home"); break;
+            case "private": newTab(true, "about:home"); break;
+            case "closetab": closeTab(current); break;
+            case "bookmarks": listDialog("Bookmarks", "bookmarks"); break;
+            case "downloads": listDialog("Downloads", "downloads"); break;
+            case "copy": copyLink(); break;
+            case "external": if (t != null && !t.home) confirmExternal(t.url); break;
+            case "qr": qrScan(); break;
+            case "dark":
+                togglePref("dark_web");
+                if (t != null && !t.home) t.wv.reload();
+                toast("Dark web content " + (prefs.getBoolean("dark_web", false) ? "ON" : "OFF"));
+                break;
+            case "site": perSiteSheet(); break;
+        }
     }
 
     void togglePref(String key) {
@@ -906,35 +1214,194 @@ public class MainActivity extends Activity {
         }
     }
 
+    // v0.3.0 flat searchable settings hierarchy: 6 categories, flat 56dp
+    // rows with muted current-value sublabels. No feature removed.
+    static class SettingRow {
+        final String label, value; final Runnable action;
+        SettingRow(String l, String v, Runnable a) { label = l; value = v; action = a; }
+    }
+
     void settingsDialog() {
-        String[] items = {
-            "Search engine: " + engine(),
-            "Homepage: " + prefs.getString("homepage", "about:home"),
-            "JavaScript default: " + (prefs.getBoolean("js_default", true) ? "ON" : "OFF"),
-            "Ad blocking default: " + (prefs.getBoolean("adblock_default", true) ? "ON" : "OFF"),
-            "Cookies: " + (prefs.getBoolean("cookies", true) ? "ON" : "OFF"),
-            "Toolbar: " + (prefs.getBoolean("toolbar_top", false) ? "TOP" : "BOTTOM") + " (restart applies)",
-            "Text zoom: " + prefs.getInt("text_zoom", 100) + "%",
-            "Clear browsing data"
+        List<SettingRow> cats = new ArrayList<>();
+        cats.add(new SettingRow("General", engine() + " · toolbar "
+            + (prefs.getBoolean("toolbar_top", false) ? "top" : "bottom"),
+            () -> settingsPage("General", generalSettings())));
+        cats.add(new SettingRow("Customization", "text zoom "
+            + prefs.getInt("text_zoom", 100) + "% · dark web "
+            + (prefs.getBoolean("dark_web", false) ? "on" : "off"),
+            () -> settingsPage("Customization", customizationSettings())));
+        cats.add(new SettingRow("Privacy", "cookies "
+            + (prefs.getBoolean("cookies", true) ? "on" : "off") + " · ad shield "
+            + (prefs.getBoolean("adblock_default", true) ? "on" : "off"),
+            () -> settingsPage("Privacy", privacySettings())));
+        cats.add(new SettingRow("Advanced", "JavaScript "
+            + (prefs.getBoolean("js_default", true) ? "on" : "off") + " · desktop "
+            + (prefs.getBoolean("desktop_default", false) ? "on" : "off"),
+            () -> settingsPage("Advanced", advancedSettings())));
+        cats.add(new SettingRow("Scripts", loadArray("extensions").length()
+            + " extension-lite installed",
+            () -> settingsPage("Scripts", scriptsSettings())));
+        cats.add(new SettingRow("About", "Venomeum Browser v0.3.0",
+            () -> settingsPage("About", aboutSettings())));
+        settingsPage("Settings", cats);
+    }
+
+    List<SettingRow> generalSettings() {
+        List<SettingRow> r = new ArrayList<>();
+        r.add(new SettingRow("Search engine", engine(), this::engineDialog));
+        r.add(new SettingRow("Homepage", prefs.getString("homepage", "about:home"),
+            this::homepageDialog));
+        r.add(new SettingRow("Toolbar position",
+            prefs.getBoolean("toolbar_top", false) ? "Top (restart applies)" : "Bottom (restart applies)",
+            () -> { togglePref("toolbar_top"); toast("Restart app to move toolbar"); }));
+        r.add(new SettingRow("Text zoom", prefs.getInt("text_zoom", 100) + "%", this::zoomDialog));
+        return r;
+    }
+    List<SettingRow> customizationSettings() {
+        List<SettingRow> r = new ArrayList<>();
+        r.add(new SettingRow("Text zoom", prefs.getInt("text_zoom", 100) + "%", this::zoomDialog));
+        r.add(new SettingRow("Dark web content",
+            prefs.getBoolean("dark_web", false) ? "On (CSS invert)" : "Off",
+            () -> { togglePref("dark_web"); Tab t = cur(); if (t != null && !t.home) t.wv.reload(); }));
+        r.add(new SettingRow("Toolbar position",
+            prefs.getBoolean("toolbar_top", false) ? "Top (restart applies)" : "Bottom (restart applies)",
+            () -> { togglePref("toolbar_top"); toast("Restart app to move toolbar"); }));
+        r.add(new SettingRow("Homepage", prefs.getString("homepage", "about:home"),
+            this::homepageDialog));
+        r.add(new SettingRow("Theme", "Monochrome halftone (home/About/empty only)", this::aboutDialog));
+        return r;
+    }
+    List<SettingRow> privacySettings() {
+        List<SettingRow> r = new ArrayList<>();
+        r.add(new SettingRow("Cookies", prefs.getBoolean("cookies", true) ? "On" : "Off", () -> {
+            boolean v = !prefs.getBoolean("cookies", true);
+            prefs.edit().putBoolean("cookies", v).apply();
+            CookieManager.getInstance().setAcceptCookie(v);
+        }));
+        r.add(new SettingRow("Ad & tracker shield default",
+            prefs.getBoolean("adblock_default", true) ? "On" : "Off",
+            () -> prefs.edit().putBoolean("adblock_default",
+                !prefs.getBoolean("adblock_default", true)).apply()));
+        r.add(new SettingRow("Per-site controls", "JS / desktop / shield per origin",
+            this::perSiteSheet));
+        r.add(new SettingRow("History", loadArray("history").length() + " entries",
+            () -> listDialog("History", "history")));
+        r.add(new SettingRow("Clear browsing data", "History, cookies, cache, site data",
+            this::clearData));
+        return r;
+    }
+    List<SettingRow> advancedSettings() {
+        List<SettingRow> r = new ArrayList<>();
+        r.add(new SettingRow("JavaScript default",
+            prefs.getBoolean("js_default", true) ? "On" : "Off",
+            () -> prefs.edit().putBoolean("js_default",
+                !prefs.getBoolean("js_default", true)).apply()));
+        r.add(new SettingRow("Desktop mode default",
+            prefs.getBoolean("desktop_default", false) ? "On" : "Off",
+            () -> { togglePref("desktop_default"); Tab t = cur();
+                if (t != null && !t.home) { applySiteSettings(t, t.url); t.wv.reload(); } }));
+        Tab t = cur();
+        r.add(new SettingRow("Blocked on this page",
+            (t == null ? 0 : t.blocked) + " ad/tracker requests",
+            () -> toast("Blocked " + (cur() == null ? 0 : cur().blocked) + " here")));
+        r.add(new SettingRow("Downloads", loadArray("downloads").length() + " saved",
+            () -> listDialog("Downloads", "downloads")));
+        r.add(new SettingRow("Bookmarks", loadArray("bookmarks").length() + " saved",
+            () -> listDialog("Bookmarks", "bookmarks")));
+        r.add(new SettingRow("QR scan", "Installed scanner intent", this::qrScan));
+        return r;
+    }
+    List<SettingRow> scriptsSettings() {
+        List<SettingRow> r = new ArrayList<>();
+        r.add(new SettingRow("Extensions (extension-lite)",
+            loadArray("extensions").length() + " installed", this::extensionsDialog));
+        r.add(new SettingRow("Install script or zip", ".user.js / content-script .zip",
+            this::pickExtensionFile));
+        r.add(new SettingRow("Extension-lite limits",
+            "No Web Store, background pages, or chrome.* APIs",
+            this::extensionLimitsDialog));
+        return r;
+    }
+    List<SettingRow> aboutSettings() {
+        List<SettingRow> r = new ArrayList<>();
+        r.add(new SettingRow("About Venomeum Browser", "v0.3.0 · clean-room WebView",
+            this::aboutDialog));
+        r.add(new SettingRow("Venomeum Wallet", "Signing lives there, never here",
+            () -> loadIn(cur(), "https://github.com/venomeum/venomeum-wallet")));
+        r.add(new SettingRow("Source code", "github.com/venomeum/venomeum-browser",
+            () -> loadIn(cur(), "https://github.com/venomeum/venomeum-browser")));
+        return r;
+    }
+
+    void settingsPage(String title, List<SettingRow> rows) {
+        Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG);
+        col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView head = tv(title, 18, INK);
+        head.setPadding(0, 0, 0, dp(10));
+        col.addView(head);
+        EditText search = new EditText(this);
+        search.setHint("Search settings");
+        search.setHintTextColor(MUTED); search.setTextColor(INK);
+        search.setBackground(box(BG2, BORDER, 24)); // pill search
+        search.setSingleLine(true);
+        search.setPadding(dp(16), dp(8), dp(16), dp(8));
+        search.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
+        col.addView(search);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        col.addView(scroll);
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString();
+            int shown = 0;
+            for (SettingRow row : rows) {
+                if (!BrowserLogic.settingsMatches(q, row.label, row.value)) continue;
+                shown++;
+                LinearLayout item = new LinearLayout(this);
+                item.setOrientation(LinearLayout.VERTICAL);
+                item.setGravity(Gravity.CENTER_VERTICAL);
+                item.setMinimumHeight(dp(56));
+                item.setPadding(dp(4), dp(8), dp(4), dp(8));
+                TextView lab = new TextView(this);
+                lab.setText(row.label); lab.setTextColor(INK); lab.setTextSize(15);
+                TextView val = new TextView(this);
+                val.setText(row.value); val.setTextColor(MUTED); val.setTextSize(12);
+                item.addView(lab); item.addView(val);
+                item.setOnClickListener(v -> { dlg.dismiss(); row.action.run(); });
+                list.addView(item);
+                list.addView(divider());
+            }
+            if (shown == 0) {
+                TextView empty = tv("No settings match.\n\n✌ VENOMEUM", 13, MUTED);
+                empty.setGravity(Gravity.CENTER);
+                list.addView(empty);
+            }
         };
-        new AlertDialog.Builder(this).setTitle("Settings")
-            .setItems(items, (d, w) -> {
-                switch (w) {
-                    case 0: engineDialog(); break;
-                    case 1: homepageDialog(); break;
-                    case 2: prefs.edit().putBoolean("js_default", !prefs.getBoolean("js_default", true)).apply(); settingsDialog(); break;
-                    case 3: prefs.edit().putBoolean("adblock_default", !prefs.getBoolean("adblock_default", true)).apply(); settingsDialog(); break;
-                    case 4: {
-                        boolean v = !prefs.getBoolean("cookies", true);
-                        prefs.edit().putBoolean("cookies", v).apply();
-                        CookieManager.getInstance().setAcceptCookie(v);
-                        settingsDialog(); break;
-                    }
-                    case 5: togglePref("toolbar_top"); toast("Restart app to move toolbar"); break;
-                    case 6: zoomDialog(); break;
-                    case 7: clearData(); break;
-                }
-            }).show();
+        render[0].run();
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) { render[0].run(); }
+            public void afterTextChanged(Editable s) {}
+        });
+        Button close = btn("Close");
+        close.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        close.setOnClickListener(v -> dlg.dismiss());
+        col.addView(close);
+        dlg.setContentView(col);
+        Window w = dlg.getWindow();
+        if (w != null) w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT);
+        dlg.show();
     }
 
     void engineDialog() {
@@ -1068,7 +1535,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.2.1")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.3.0")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "

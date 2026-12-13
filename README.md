@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.2.1**, 157 KiB APK (160,860 bytes).
+Lightweight, private Android browser — **v0.3.0**, 165 KiB APK (169,052 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.2.1
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.3.0
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,7 +35,7 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.2.1)
+## Features (v0.3.0)
 
 - Tabs: up to 12 WebView tabs (12 total across normal + private), tab
   switcher with per-tab close, session restore, per-tab history. At the cap,
@@ -51,11 +51,28 @@ and empty states — never behind page content.
   overrides are session-only and never persisted; internal pages disable the
   toggles. Private tabs are visually separated (◐ indicator, PRIVATE badge,
   dashed tab cards).
-- Address/search bar: bottom toolbar (Kiwi-style, top position optional in
-  Settings), URL-vs-search detection, DuckDuckGo (default) / Google / Bing /
-  Brave, refresh/stop, progress bar.
-- Home/new-tab: search entry, quick links (Venomeum, Wallet, GitHub, …),
-  favorites grid (add/remove).
+- Via-style chrome (v0.3.0): pill address row (site icon, PRIVATE badge,
+  refresh/stop) above a standardized 5-button toolbar — Back / Forward /
+  Home / Tabs badge with count / Menu — each 48dp and evenly spaced, with
+  gesture-inset padding so nothing clips. Top position optional in Settings.
+  URL-vs-search detection, DuckDuckGo (default) / Google / Bing / Brave,
+  progress bar.
+- Home/new-tab (v0.3.0): minimal top bar (search trigger, Homepage, QR),
+  centered halftone mark, pill search bar (1px `#262626`, focus highlight),
+  dense 6-column monogram quick-link grid — 18 shortcuts in an even 3 rows
+  (Venomeum, Wallet, GitHub, explorers, faucets, Extensions, …) — plus
+  favorites (add/remove).
+- Menu sheet (v0.3.0): slide-up `#1A1A1A` sheet, 5×2 action grid over
+  2 pages (dots + swipe): Settings, Extensions, Add bookmark, Reload,
+  Share, Clear data, History, Find in page, Save, Desktop site, plus
+  New/Private/Close tab, Bookmarks, Downloads, Copy link, Open externally,
+  QR scan, Dark web, Site controls; Exit + dismiss chevron row.
+- Tab switcher (v0.3.0): translucent overlay list over the dimmed page —
+  monogram, single-line title (active highlighted), URL, PRIVATE dashed
+  rows, × close, centered + new tab, pending-link banner kept.
+- Settings (v0.3.0): flat searchable hierarchy — General, Customization,
+  Privacy, Advanced, Scripts, About — pill search, flat 56dp rows with
+  muted current-value sublabels; every prior setting still reachable.
 - Bookmarks, history (clear), downloads via Android DownloadManager (list).
 - Ad/tracker blocking: built-in curated host blocklist
   (`mobile/app/src/main/assets/blocklist.txt`, subdomains included),
@@ -74,8 +91,9 @@ and empty states — never behind page content.
   copy — no keys/signing in the browser).
 - QR scan via installed ZXing-compatible scanner intent (no bundled decoder
   — the app says so if none is installed).
-- Settings: search engine, homepage, JS default, adblock default, cookies,
-  toolbar position, text zoom, clear browsing data.
+- Settings categories cover: search engine, homepage, JS default, adblock
+  default, cookies, toolbar position, text zoom, dark web, desktop default,
+  downloads/bookmarks/history, scripts/extensions, clear browsing data.
 - Security: Safe Browsing on, mixed content blocked, file/content access
   off, **no JavaScript bridge exposed to web content** (extension injection
   via `evaluateJavascript` only), TLS certificate errors block the page with
@@ -123,7 +141,7 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(69 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom).
+(89 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid).
 
 ## Credits
 
