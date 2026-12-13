@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.2.0**, 149 KB APK.
+Lightweight, private Android browser — **v0.2.1**, 157 KiB APK (160,860 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.2.0
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.2.1
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,14 +35,17 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.2.0)
+## Features (v0.2.1)
 
 - Tabs: up to 12 WebView tabs (12 total across normal + private), tab
   switcher with per-tab close, session restore, per-tab history. At the cap,
   a recovery prompt offers Replace oldest tab / Manage open tabs (pending
-  link opens when a tab closes) / Cancel (Dismiss link for external intents).
+  link opens when a tab closes) / Cancel (Dismiss link for external intents;
+  internal target=_blank links also offer Open in current tab). Eviction
+  replaces the oldest non-private background tab first; a private tab is
+  evicted only when all 12 tabs are private.
 - Per-site control sheet (v0.2.0): tap the site icon in the address bar for
-  domain, HTTPS/custom-rules status, PRIVATE badge, and 48dp JavaScript /
+  domain, HTTPS/custom-rules status, PRIVATE badge, and 54dp JavaScript /
   Desktop site / Ad & tracker shield toggles with Reset to defaults, a
   Reload-to-apply pill when changed, and auto-reload on dismiss. Private-tab
   overrides are session-only and never persisted; internal pages disable the
@@ -120,7 +123,7 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(61 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery, extension-lite validation, find/zoom).
+(69 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom).
 
 ## Credits
 

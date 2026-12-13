@@ -58,9 +58,28 @@ public class BrowserLogicTest {
         eq("lru skips current", BrowserLogic.oldestReplaceableTab(
             new long[]{10, 50, 200}, new boolean[]{false, false, false}, 0), 1);
         eq("lru all private", BrowserLogic.oldestReplaceableTab(
-            new long[]{100, 50, 200}, new boolean[]{true, true, false}, 2), 1);
+            new long[]{100, 50, 200}, new boolean[]{true, true, true}, 2), 1);
         eq("lru none", BrowserLogic.oldestReplaceableTab(
             new long[]{100}, new boolean[]{false}, 0), -1);
+        // v0.2.1 eviction priority + trigger options
+        eq("private preserved if any normal", BrowserLogic.oldestReplaceableTab(
+            new long[]{10, 50, 200}, new boolean[]{true, true, false}, 2), -1);
+        eq("oldest normal background wins over older private",
+            BrowserLogic.oldestReplaceableTab(
+            new long[]{10, 90, 80, 200}, new boolean[]{true, false, false, false}, 3), 2);
+        eq("current never evicted even if oldest normal",
+            BrowserLogic.oldestReplaceableTab(
+            new long[]{10, 90}, new boolean[]{false, false}, 0), 1);
+        eq("open in current internal", BrowserLogic.showOpenInCurrent(
+            BrowserLogic.TAB_SOURCE_INTERNAL_LINK, "https://example.com"), true);
+        eq("open in current hidden external", BrowserLogic.showOpenInCurrent(
+            BrowserLogic.TAB_SOURCE_EXTERNAL_INTENT, "https://example.com"), false);
+        eq("open in current hidden new button", BrowserLogic.showOpenInCurrent(
+            BrowserLogic.TAB_SOURCE_NEW_BUTTON, "about:home"), false);
+        eq("cancel label external", BrowserLogic.tabLimitCancelLabel(
+            BrowserLogic.TAB_SOURCE_EXTERNAL_INTENT), "Dismiss link");
+        eq("cancel label internal", BrowserLogic.tabLimitCancelLabel(
+            BrowserLogic.TAB_SOURCE_INTERNAL_LINK), "Cancel");
         // extension-lite validation (v0.2.0)
         eq("pattern ok", BrowserLogic.validateMatchPattern("*://*.example.com/*"), null);
         eq("pattern all_urls", BrowserLogic.validateMatchPattern("<all_urls>"), null);

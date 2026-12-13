@@ -134,20 +134,35 @@ public final class BrowserLogic {
     }
 
     // ---------- v0.2.0: tab-limit recovery ----------
+    // Tab-limit trigger sources (v0.2.1, spec TabTriggerSource).
+    public static final int TAB_SOURCE_NEW_BUTTON = 0;
+    public static final int TAB_SOURCE_INTERNAL_LINK = 1;
+    public static final int TAB_SOURCE_EXTERNAL_INTENT = 2;
+
+    /** "Open in current tab" is offered only for internal-link triggers with a URL. */
+    public static boolean showOpenInCurrent(int source, String url) {
+        return source == TAB_SOURCE_INTERNAL_LINK && url != null && !url.isEmpty()
+            && !url.equals("about:home");
+    }
+
+    public static String tabLimitCancelLabel(int source) {
+        return source == TAB_SOURCE_EXTERNAL_INTENT ? "Dismiss link" : "Cancel";
+    }
+
     /**
-     * Index of the tab to replace at the 12-tab cap: least-recently-used
-     * non-private tab (never the current one if avoidable); if every other
-     * tab is private, the LRU private tab. -1 if no candidate.
+     * Index of the tab to replace at the 12-tab cap (v0.2.1 eviction
+     * priority): oldest non-private BACKGROUND tab first (never current);
+     * a private tab is evicted only when ALL tabs are private. -1 if no
+     * candidate under that rule.
      */
     public static int oldestReplaceableTab(long[] lastUsed, boolean[] incognito, int currentIdx) {
+        boolean allPrivate = lastUsed.length > 0;
+        for (boolean p : incognito) if (!p) { allPrivate = false; break; }
         int best = -1;
-        for (int pass = 0; pass < 2; pass++) {
-            for (int i = 0; i < lastUsed.length; i++) {
-                if (i == currentIdx) continue;
-                if (pass == 0 && incognito[i]) continue;
-                if (best < 0 || lastUsed[i] < lastUsed[best]) best = i;
-            }
-            if (best >= 0) return best;
+        for (int i = 0; i < lastUsed.length; i++) {
+            if (i == currentIdx) continue;              // background only
+            if (incognito[i] && !allPrivate) continue;   // private preserved
+            if (best < 0 || lastUsed[i] < lastUsed[best]) best = i;
         }
         return best;
     }

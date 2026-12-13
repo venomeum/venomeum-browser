@@ -21,6 +21,8 @@ import android.view.Gravity;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.os.Message;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -65,7 +67,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.2.0 — original clean-room WebView browser.
+ * Venomeum Browser v0.2.1 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -338,7 +340,8 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
-        s.setSupportZoom(true); s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
+        s.setSupportZoom(true); s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(false); s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
         s.setLoadWithOverviewMode(true); s.setUseWideViewPort(true);
         s.setTextZoom(prefs.getInt("text_zoom", 100));
         CookieManager.getInstance().setAcceptCookie(prefs.getBoolean("cookies", true));
@@ -351,6 +354,27 @@ public class MainActivity extends Activity {
                     progress.setVisibility(p >= 100 ? View.GONE : View.VISIBLE);
                     refreshBtn.setText(p >= 100 ? "↻" : "✕");
                 }
+            }
+            @Override public boolean onCreateWindow(WebView v, boolean dialog,
+                    boolean userGesture, Message resultMsg) {
+                // target=_blank / window.open: internal-link trigger (v0.2.1).
+                WebView transport = new WebView(MainActivity.this);
+                transport.setWebViewClient(new WebViewClient() {
+                    @Override public boolean shouldOverrideUrlLoading(
+                            WebView tv, WebResourceRequest req) {
+                        String u = req.getUrl().toString();
+                        if (u.startsWith("http://") || u.startsWith("https://"))
+                            newTab(tab.incognito, u,
+                                BrowserLogic.TAB_SOURCE_INTERNAL_LINK);
+                        else confirmExternal(u);
+                        return true;
+                    }
+                });
+                WebView.WebViewTransport t =
+                    (WebView.WebViewTransport) resultMsg.obj;
+                t.setWebView(transport);
+                resultMsg.sendToTarget();
+                return true;
             }
             @Override public void onReceivedTitle(WebView v, String title) {
                 if (title != null) tab.title = title;
@@ -464,7 +488,13 @@ public class MainActivity extends Activity {
     void newTab(boolean incognito, String url) { newTab(incognito, url, false); }
 
     void newTab(boolean incognito, String url, boolean external) {
-        if (tabs.size() >= MAX_TABS) { tabLimitPrompt(incognito, url, external); return; }
+        newTab(incognito, url, external
+            ? BrowserLogic.TAB_SOURCE_EXTERNAL_INTENT
+            : BrowserLogic.TAB_SOURCE_NEW_BUTTON);
+    }
+
+    void newTab(boolean incognito, String url, int source) {
+        if (tabs.size() >= MAX_TABS) { tabLimitPrompt(incognito, url, source); return; }
         Tab t = new Tab(); t.incognito = incognito;
         t.wv = makeWebView(t);
         tabs.add(t);
@@ -613,55 +643,47 @@ public class MainActivity extends Activity {
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     // ---------- dialogs ----------
-    void tabLimitPrompt(boolean incognito, String url, boolean external) {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackground(box(SURFACE2, Color.parseColor("#2E2E2E"), 12));
-        col.setPadding(dp(16), dp(16), dp(16), dp(16));
-        TextView title = tv("Tab limit reached (" + MAX_TABS + "/" + MAX_TABS + ")", 16, INK);
-        title.setPadding(0, 0, 0, dp(6)); col.addView(title);
-        TextView body = tv("Venomeum keeps up to " + MAX_TABS + " open tabs to stay fast and "
-            + "lightweight (" + MAX_TABS + " total across normal and private tabs). "
-            + "Choose how to open this page:", 13, MUTED);
-        body.setPadding(0, 0, 0, dp(10)); col.addView(body);
+    // 12-tab limit recovery prompt (v0.2.1: dialog_tab_limit.xml spec).
+    void tabLimitPrompt(boolean incognito, String url, int source) {
+        View col = LayoutInflater.from(this).inflate(R.layout.dialog_tab_limit, null);
+        TextView preview = col.findViewById(R.id.tvIncomingUrl);
         if (url != null && !url.equals("about:home")) {
-            TextView preview = tv(url, 12, INK);
-            preview.setSingleLine(true); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            preview.setBackground(box(SURFACE, BORDER, 8));
-            preview.setPadding(dp(8), dp(8), dp(8), dp(8));
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            plp.setMargins(0, 0, 0, dp(10)); preview.setLayoutParams(plp);
-            col.addView(preview);
+            preview.setVisibility(View.VISIBLE);
+            preview.setText(url);
         }
         AlertDialog dlg = new AlertDialog.Builder(this).setView(col).create();
-        Button replace = btn("Replace oldest tab");
-        replace.setBackground(box(INK, INK, 8)); replace.setTextColor(BG);
-        replace.setMinHeight(dp(44));
+        TextView replace = col.findViewById(R.id.btnReplaceOldest);
         replace.setOnClickListener(v -> {
             dlg.dismiss();
             long[] used = new long[tabs.size()]; boolean[] inc = new boolean[tabs.size()];
             for (int i = 0; i < tabs.size(); i++) { used[i] = tabs.get(i).lastUsed; inc[i] = tabs.get(i).incognito; }
             int victim = BrowserLogic.oldestReplaceableTab(used, inc, current);
-            if (victim < 0) { toast("No replaceable tab"); return; }
+            if (victim < 0) { toast("No replaceable tab — private tabs are preserved"); return; }
             Tab t = tabs.remove(victim);
             container.removeView(t.wv); t.wv.destroy();
+            if (t.incognito) {
+                CookieManager.getInstance().removeAllCookies(null);
+                WebStorage.getInstance().deleteAllData();
+            }
             newTab(incognito, url == null ? "about:home" : url);
         });
-        Button manage = btn("Manage open tabs");
-        manage.setMinHeight(dp(44));
+        TextView manage = col.findViewById(R.id.btnManageTabs);
         manage.setOnClickListener(v -> {
+            // Single-slot pending queue: auto-opens when a tab closes.
             pendingUrl = url == null ? "about:home" : url; pendingIncognito = incognito;
             dlg.dismiss(); tabsDialog();
         });
-        Button cancel = btn(external ? "Dismiss link" : "Cancel");
-        cancel.setMinHeight(dp(44));
-        cancel.setOnClickListener(v -> dlg.dismiss());
-        for (Button b : new Button[]{replace, manage, cancel}) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, dp(4), 0, dp(4)); b.setLayoutParams(lp); col.addView(b);
+        TextView openCurrent = col.findViewById(R.id.btnOpenInCurrent);
+        if (BrowserLogic.showOpenInCurrent(source, url)) {
+            openCurrent.setVisibility(View.VISIBLE);
+            openCurrent.setOnClickListener(v -> {
+                dlg.dismiss();
+                loadIn(cur(), url);
+            });
         }
+        TextView cancel = col.findViewById(R.id.btnCancelLimit);
+        cancel.setText(BrowserLogic.tabLimitCancelLabel(source));
+        cancel.setOnClickListener(v -> dlg.dismiss());
         dlg.show();
     }
 
@@ -795,7 +817,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("Close", null).show();
     }
 
-    // Per-site control bottom sheet (v0.2.0 P0)
+    // Per-site control bottom sheet (v0.2.1: sheet_per_site_controls.xml spec).
     void perSiteSheet() {
         Tab t = cur();
         if (t == null) return;
@@ -808,50 +830,28 @@ public class MainActivity extends Activity {
             siteBool(t, "adblock", origin, prefs.getBoolean("adblock_default", true))};
         boolean[] state = initial.clone();
         boolean[] reloaded = {false};
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackground(box(SURFACE2, BORDER, 16));
-        col.setPadding(dp(16), dp(10), dp(16), dp(12));
-        View handle = new View(this);
-        handle.setBackground(box(HANDLE, HANDLE, 2));
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(32), dp(4));
-        hlp.gravity = Gravity.CENTER_HORIZONTAL; hlp.setMargins(0, 0, 0, dp(10));
-        handle.setLayoutParams(hlp); col.addView(handle);
-
-        LinearLayout headRow = new LinearLayout(this);
-        headRow.setOrientation(LinearLayout.HORIZONTAL);
-        headRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout headCol = new LinearLayout(this);
-        headCol.setOrientation(LinearLayout.VERTICAL);
-        headCol.setLayoutParams(new LinearLayout.LayoutParams(0,
-            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView domain = tv(host.isEmpty() ? t.url : host, 15, INK);
-        domain.setSingleLine(true); domain.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        domain.setPadding(0, 0, 0, 0);
-        TextView status = tv(BrowserLogic.siteStatusLabel(t.url, hasSiteOverride(t, origin)), 12, MUTED);
-        status.setPadding(0, dp(2), 0, 0);
-        headCol.addView(domain); headCol.addView(status);
-        headRow.addView(headCol);
-        if (t.incognito) {
-            TextView badge = tv("PRIVATE", 10, INK);
-            badge.setBackground(box(SURFACE, Color.parseColor("#4A4A4A"), 8));
-            badge.setPadding(dp(8), dp(4), dp(8), dp(4));
-            headRow.addView(badge);
-        }
-        col.addView(headRow);
-        col.addView(divider());
-
-        String[][] rows = {
-            {"JavaScript", "Allow scripts and interactive web apps"},
-            {"Desktop site", "Request desktop layout and User-Agent"},
-            {"Ad & tracker shield", "Block known ad and telemetry hosts (blocked " + t.blocked + " here)"}};
         String[] kinds = {"js", "desktop", "adblock"};
-        Switch[] switches = new Switch[3];
-        Button reloadBtn = btn("Reload to apply");
-        reloadBtn.setBackground(box(INK, INK, 20)); reloadBtn.setTextColor(BG);
-        reloadBtn.setVisibility(View.GONE);
-        Button resetBtn = btn("Reset to defaults");
+
+        View col = LayoutInflater.from(this)
+            .inflate(R.layout.sheet_per_site_controls, null);
+        TextView domain = col.findViewById(R.id.tvSiteHost);
+        domain.setText(host.isEmpty() ? t.url : host);
+        TextView status = col.findViewById(R.id.tvSiteStatus);
+        if (t.incognito) {
+            col.findViewById(R.id.tvPrivateBadge).setVisibility(View.VISIBLE);
+            col.findViewById(R.id.tvPrivateNote).setVisibility(View.VISIBLE);
+        }
+        if (!internal && t.url.startsWith("http://"))
+            col.findViewById(R.id.tvHttpNote).setVisibility(View.VISIBLE);
+        TextView adSub = col.findViewById(R.id.tvAdblockSub);
+        adSub.setText("Block known ad and telemetry hosts (blocked " + t.blocked + " here)");
+
+        Switch[] switches = {
+            col.findViewById(R.id.swJs),
+            col.findViewById(R.id.swDesktopUa),
+            col.findViewById(R.id.swAdblock)};
+        TextView reloadBtn = col.findViewById(R.id.btnReloadSite);
+        TextView resetBtn = col.findViewById(R.id.btnResetSite);
         Runnable refreshFooter = () -> {
             boolean dirty = state[0] != initial[0] || state[1] != initial[1] || state[2] != initial[2];
             reloadBtn.setVisibility(dirty && !internal ? View.VISIBLE : View.GONE);
@@ -860,46 +860,21 @@ public class MainActivity extends Activity {
             resetBtn.setTextColor(custom && !internal ? INK : Color.parseColor("#4A4A4A"));
             status.setText(BrowserLogic.siteStatusLabel(t.url, custom));
         };
+        int[] rowIds = {R.id.rowJs, R.id.rowUa, R.id.rowAdblock};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setMinimumHeight(dp(48));
-            LinearLayout texts = new LinearLayout(this);
-            texts.setOrientation(LinearLayout.VERTICAL);
-            texts.setLayoutParams(new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView rt = tv(rows[i][0], 14, INK); rt.setPadding(0, 0, 0, 0);
-            TextView rs = tv(rows[i][1], 12, MUTED); rs.setPadding(0, dp(2), 0, 0);
-            texts.addView(rt); texts.addView(rs);
-            Switch sw = new Switch(this);
+            Switch sw = switches[i];
             sw.setChecked(state[i]);
             sw.setEnabled(!internal);
+            if (internal) col.findViewById(rowIds[i]).setAlpha(0.4f);
             sw.setOnCheckedChangeListener((v, checked) -> {
                 state[idx] = checked;
                 if (!internal) setSiteBool(t, kinds[idx], origin, checked);
                 refreshFooter.run();
             });
-            switches[i] = sw;
-            row.addView(texts); row.addView(sw);
-            if (internal) row.setAlpha(0.4f);
-            col.addView(row);
         }
-        col.addView(divider());
-        if (t.incognito) {
-            TextView note = tv("Changes in private tabs apply to this session only.", 11, MUTED);
-            note.setPadding(0, dp(8), 0, 0); col.addView(note);
-        }
-        if (!internal && t.url.startsWith("http://")) {
-            TextView warn = tv("HTTP is unencrypted, and insecure mixed content on secure pages is blocked.", 11, MUTED);
-            warn.setPadding(0, dp(8), 0, 0); col.addView(warn);
-        }
-        LinearLayout footer = new LinearLayout(this);
-        footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(0, dp(12), 0, 0);
         resetBtn.setOnClickListener(v -> {
+            if (internal) return;
             resetSite(t, origin);
             state[0] = prefs.getBoolean("js_default", true);
             state[1] = prefs.getBoolean("desktop_default", false);
@@ -907,10 +882,6 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 3; i++) switches[i].setChecked(state[i]);
             refreshFooter.run();
         });
-        View spacer = new View(this);
-        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
-        footer.addView(resetBtn); footer.addView(spacer); footer.addView(reloadBtn);
-        col.addView(footer);
         refreshFooter.run();
 
         AlertDialog dlg = new AlertDialog.Builder(this).setView(col).create();
@@ -1097,7 +1068,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.2.0")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.2.1")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
