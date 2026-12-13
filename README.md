@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.4.1**, 197 KiB APK (201,820 bytes).
+Lightweight, private Android browser — **v0.4.2**, 201 KiB APK (206,055 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.1
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.2
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,8 +35,17 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.4.1)
+## Features (v0.4.2)
 
+- **v0.4.2 popup polish + Privacy sheet fix:** unified popup surface
+  `#171717` / 1dp `#2C2C2C` border / 16dp radius across dialogs, menus and
+  sheets, consistent scrim + 150ms scale/fade; search-engine selector with
+  radio + checkmark on the active engine, 50dp rows; TLS warning card with
+  icon+title, monospace URL line, DETAILS expand (SSL error code), GO BACK
+  SAFELY pill, strict blocking kept. Settings is now a proper back-stack:
+  toggling a Privacy option updates in place instead of kicking you home,
+  nested rows show chevrons, back pops one level, Close pinned above the
+  navigation inset.
 - **v0.4.1 WebChromeClient fixes (Claude audit):** fullscreen video
   (onShowCustomView/onHideCustomView, landscape + immersive, back exits),
   HTTP basic-auth dialog (credentials used once, never stored), form

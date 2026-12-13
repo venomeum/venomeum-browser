@@ -518,4 +518,26 @@ public final class BrowserLogic {
             + "\nValid from: " + (validFrom == null ? "?" : validFrom)
             + "\nValid until: " + (validTo == null ? "?" : validTo);
     }
+
+    // v0.4.2 popup polish + settings back-stack
+    public static int engineIndex(String key) {
+        if ("google".equals(key)) return 1;
+        if ("bing".equals(key)) return 2;
+        if ("brave".equals(key)) return 3;
+        return 0; // duckduckgo default / unknown
+    }
+    /** SslError primary error codes (android.net.http.SslError constants). */
+    public static String sslErrorLabel(int code) {
+        switch (code) {
+            case 0: return "certificate is not yet valid (check device clock)";
+            case 1: return "certificate has expired";
+            case 2: return "certificate does not match this hostname";
+            case 3: return "certificate authority is not trusted";
+            case 4: return "certificate date is invalid";
+            case 5: return "certificate is invalid";
+            default: return "unknown certificate error";
+        }
+    }
+    /** Settings back: pop a frame when nested, dismiss only at root. */
+    public static boolean settingsBackPops(int stackDepth) { return stackDepth > 1; }
 }

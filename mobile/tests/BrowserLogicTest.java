@@ -211,6 +211,19 @@ public class BrowserLogicTest {
         eq("night alpha 0", BrowserLogic.nightFilterAlpha(0), 0f);
         eq("night alpha max", BrowserLogic.nightFilterAlpha(60), 0.35f);
         eq("night alpha clamp", BrowserLogic.nightFilterAlpha(999), 0.35f);
+        // v0.4.2 popup + settings stack
+        eq("engine ddg", BrowserLogic.engineIndex("duckduckgo"), 0);
+        eq("engine google", BrowserLogic.engineIndex("google"), 1);
+        eq("engine brave", BrowserLogic.engineIndex("brave"), 3);
+        eq("engine unknown default", BrowserLogic.engineIndex("wat"), 0);
+        eq("engine null default", BrowserLogic.engineIndex(null), 0);
+        eq("ssl expired", BrowserLogic.sslErrorLabel(1), "certificate has expired");
+        eq("ssl mismatch", BrowserLogic.sslErrorLabel(2).contains("hostname"), true);
+        eq("ssl untrusted", BrowserLogic.sslErrorLabel(3).contains("not trusted"), true);
+        eq("ssl unknown", BrowserLogic.sslErrorLabel(99), "unknown certificate error");
+        eq("settings back pops nested", BrowserLogic.settingsBackPops(2), true);
+        eq("settings back dismiss root", BrowserLogic.settingsBackPops(1), false);
+        eq("settings back empty", BrowserLogic.settingsBackPops(0), false);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }
