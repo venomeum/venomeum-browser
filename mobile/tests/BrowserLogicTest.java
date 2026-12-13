@@ -196,6 +196,21 @@ public class BrowserLogicTest {
         eq("shortcut id", BrowserLogic.shortcutId("https://www.example.com/a"), "vmh-www-example-com");
         eq("cert summary", BrowserLogic.certSummary("example.com", "CA", "2026", "2027")
             .contains("Issued to: example.com"), true);
+        // v0.4.1
+        eq("prompt trusted same origin", BrowserLogic.isTrustedPromptUrl(
+            "https://example.com/page", "https://example.com/other"), true);
+        eq("prompt subframe rejected", BrowserLogic.isTrustedPromptUrl(
+            "https://ads.evil.com/frame", "https://example.com/"), false);
+        eq("prompt scheme mismatch", BrowserLogic.isTrustedPromptUrl(
+            "http://example.com/", "https://example.com/"), false);
+        eq("prompt empty rejected", BrowserLogic.isTrustedPromptUrl("", "https://example.com/"), false);
+        eq("translate url", BrowserLogic.translateUrl("https://example.com/a b", "id")
+            .contains("tl=id"), true);
+        eq("translate encodes", BrowserLogic.translateUrl("https://example.com/a b", "en")
+            .contains("a+b"), true);
+        eq("night alpha 0", BrowserLogic.nightFilterAlpha(0), 0f);
+        eq("night alpha max", BrowserLogic.nightFilterAlpha(60), 0.35f);
+        eq("night alpha clamp", BrowserLogic.nightFilterAlpha(999), 0.35f);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

@@ -491,6 +491,26 @@ public final class BrowserLogic {
         String id = (h.isEmpty() ? "page" : h).replaceAll("[^a-z0-9]+", "-");
         return "vmh-" + id;
     }
+    // ---------- v0.4.1 ----------
+    /** VMH_ prompt bridge trust: prompt URL must share origin with tab main frame. */
+    public static boolean isTrustedPromptUrl(String promptUrl, String tabUrl) {
+        String a = originOf(promptUrl == null ? "" : promptUrl);
+        String b = originOf(tabUrl == null ? "" : tabUrl);
+        return !a.isEmpty() && a.equals(b);
+    }
+    public static String translateUrl(String url, String lang) {
+        String tl = lang == null || lang.trim().isEmpty() ? "en" : lang.trim();
+        try {
+            return "https://translate.google.com/translate?sl=auto&tl="
+                + URLEncoder.encode(tl, "UTF-8") + "&u="
+                + URLEncoder.encode(url == null ? "" : url, "UTF-8");
+        } catch (UnsupportedEncodingException e) { return "https://translate.google.com/"; }
+    }
+    /** Night-filter overlay alpha: 0-60% setting -> 0..0.35 alpha. */
+    public static float nightFilterAlpha(int pct) {
+        int c = Math.max(0, Math.min(60, pct));
+        return c / 60f * 0.35f;
+    }
     public static String certSummary(String issuedTo, String issuedBy,
             String validFrom, String validTo) {
         return "Issued to: " + (issuedTo == null || issuedTo.isEmpty() ? "(unknown)" : issuedTo)

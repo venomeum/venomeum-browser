@@ -42,6 +42,10 @@ import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.GeolocationPermissions;
+import android.webkit.HttpAuthHandler;
+import android.webkit.RenderProcessGoneDetail;
+import android.content.pm.ActivityInfo;
+import android.text.InputType;
 import android.webkit.JsPromptResult;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -88,7 +92,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.4.0 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.1 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -121,6 +125,7 @@ public class MainActivity extends Activity {
         final List<String> resources = new ArrayList<>();
         final List<String> netlog = new ArrayList<>();
         int lastScrollY; float touchDownX, touchDownY; boolean pullArmed;
+        Bitmap favicon;
     }
 
     final List<Tab> tabs = new ArrayList<>();
@@ -139,11 +144,15 @@ public class MainActivity extends Activity {
     ProgressBar progress;
     String defaultMobileUA = "";
     LinearLayout chrome;
-    // v0.4.0 ABP engine state
+    // v0.4.1 ABP engine state
     final Set<String> abpHosts = new HashSet<>();
     final Set<String> abpExceptions = new HashSet<>();
     final List<String[]> cosmeticRules = new ArrayList<>();
     int abpRuleCount;
+    // v0.4.1 favicon cache (origin -> icon, memory only) + fullscreen + night filter
+    final Map<String, Bitmap> faviconCache = new HashMap<>();
+    View customView; WebChromeClient.CustomViewCallback customViewCallback;
+    View nightOverlay;
 
     // ---------- lifecycle ----------
     @Override protected void onCreate(Bundle b) {
@@ -167,7 +176,7 @@ public class MainActivity extends Activity {
         String u = urlFromIntent(in);
         if (u != null) newTab(false, u, true);
     }
-    /** VIEW / WEB_SEARCH / SEARCH / SEND text intents (v0.4.0). */
+    /** VIEW / WEB_SEARCH / SEARCH / SEND text intents (v0.4.1). */
     String urlFromIntent(Intent in) {
         if (in == null) return null;
         String action = in.getAction();
@@ -205,6 +214,9 @@ public class MainActivity extends Activity {
                 t.wv.pageDown(code == KeyEvent.KEYCODE_VOLUME_DOWN);
                 return true;
             }
+        }
+        if (code == KeyEvent.KEYCODE_BACK && customView != null) {
+            exitFullscreen(); return true;
         }
         if (code == KeyEvent.KEYCODE_BACK) {
             Tab t = cur();
@@ -347,7 +359,16 @@ public class MainActivity extends Activity {
         // 1px divider keeps chrome distinct from bright web pages (v0.2.0)
         if (top) { root.addView(chrome); root.addView(divider()); root.addView(progress); root.addView(container); }
         else { root.addView(container); root.addView(progress); root.addView(divider()); root.addView(chrome); }
-        setContentView(root);
+        // Night filter overlay sits above chrome+content, never intercepts touch.
+        FrameLayout shell = new FrameLayout(this);
+        shell.addView(root);
+        nightOverlay = new View(this);
+        nightOverlay.setBackgroundColor(Color.parseColor("#FF8C42"));
+        nightOverlay.setAlpha(0f); nightOverlay.setClickable(false); nightOverlay.setFocusable(false);
+        shell.addView(nightOverlay, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(shell);
+        applyNightFilter();
         root.requestApplyInsets();
     }
 
@@ -601,8 +622,37 @@ public class MainActivity extends Activity {
                     .setNegativeButton("Block", (d, w) -> cb.invoke(origin, false, false))
                     .setOnCancelListener(d -> cb.invoke(origin, false, false)).show();
             }
+            @Override public void onReceivedIcon(WebView v, Bitmap icon) {
+                if (icon != null) {
+                    tab.favicon = icon;
+                    String o = BrowserLogic.originOf(tab.url);
+                    if (!o.isEmpty()) faviconCache.put(o, icon);
+                }
+            }
+            @Override public void onShowCustomView(View view,
+                    WebChromeClient.CustomViewCallback cb) {
+                if (customView != null) { cb.onCustomViewHidden(); return; }
+                customView = view; customViewCallback = cb;
+                view.setBackgroundColor(Color.BLACK);
+                ((FrameLayout) getWindow().getDecorView()).addView(view,
+                    new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
+            @Override public void onHideCustomView() { exitFullscreen(); }
             @Override public boolean onJsPrompt(WebView v, String url, String message,
                     String defaultValue, JsPromptResult result) {
+                // SECURITY v0.4.1: VMH_ bridge only from top frame (same origin
+                // as the tab's main-frame URL); subframe spoofing is rejected.
+                if (message != null && message.startsWith("VMH_")
+                        && !BrowserLogic.isTrustedPromptUrl(url, tab.url)) {
+                    result.cancel();
+                    return true;
+                }
                 if (message != null && message.startsWith("VMH_PICK:")) {
                     String sel = message.substring(9);
                     String filter = BrowserLogic.markAsAdFilter(BrowserLogic.hostOf(url), sel);
@@ -690,6 +740,54 @@ public class MainActivity extends Activity {
                 if (prefs.getBoolean("clipboard_prompt", true)) injectClipboardGuard(tab);
                 injectExtensions(tab, url);
                 saveSession();
+            }
+            @Override public void onReceivedHttpAuthRequest(WebView v,
+                    HttpAuthHandler handler, String host, String realm) {
+                // No-store: credentials are used once, never saved.
+                LinearLayout form = new LinearLayout(MainActivity.this);
+                form.setOrientation(LinearLayout.VERTICAL);
+                form.setPadding(dp(20), dp(8), dp(20), dp(8));
+                EditText user = new EditText(MainActivity.this);
+                user.setHint("Username"); user.setTextColor(INK); user.setHintTextColor(MUTED);
+                EditText pass = new EditText(MainActivity.this);
+                pass.setHint("Password"); pass.setTextColor(INK); pass.setHintTextColor(MUTED);
+                pass.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                form.addView(user); form.addView(pass);
+                new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Sign in required")
+                    .setMessage(host + (realm == null || realm.isEmpty() ? "" : " · " + realm)
+                        + "\nCredentials are sent once and never saved.")
+                    .setView(form)
+                    .setPositiveButton("Sign in", (d, w) -> handler.proceed(
+                        user.getText().toString(), pass.getText().toString()))
+                    .setNegativeButton("Cancel", (d, w) -> handler.cancel())
+                    .setOnCancelListener(d -> handler.cancel()).show();
+            }
+            @Override public void onFormResubmission(WebView v, Message dontResend,
+                    Message resend) {
+                new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Resubmit form?")
+                    .setMessage("Going back would send this form again. "
+                        + "That could repeat an order or payment.")
+                    .setPositiveButton("Resubmit", (d, w) -> resend.sendToTarget())
+                    .setNegativeButton("Don't resend", (d, w) -> dontResend.sendToTarget())
+                    .setOnCancelListener(d -> dontResend.sendToTarget()).show();
+            }
+            @Override public boolean onRenderProcessGone(WebView v,
+                    RenderProcessGoneDetail detail) {
+                // Renderer died (crash/OOM): replace WebView, reload tab URL.
+                String url = tab.url;
+                int idx = tabs.indexOf(tab);
+                container.removeView(tab.wv);
+                try { tab.wv.destroy(); } catch (Exception ignored) {}
+                tab.wv = makeWebView(tab);
+                container.addView(tab.wv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                toast("Page renderer restarted — reloading");
+                loadIn(tab, url == null ? "about:home" : url);
+                if (idx >= 0) showTab(idx);
+                return true;
             }
             @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError e) {
                 h.cancel(); // never proceed silently
@@ -1048,7 +1146,15 @@ public class MainActivity extends Activity {
             circle.setStroke(Math.max(1, dp(1) / 2), BORDER);
             mono.setBackground(circle);
             mono.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
-            row.addView(mono);
+            Bitmap fav = t.favicon != null ? t.favicon
+                : faviconCache.get(BrowserLogic.originOf(t.url));
+            if (fav != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(fav);
+                iv.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
+                iv.setPadding(dp(6), dp(6), dp(6), dp(6));
+                row.addView(iv);
+            } else row.addView(mono);
 
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
@@ -1125,12 +1231,13 @@ public class MainActivity extends Activity {
             {"↓", "Downloads", "downloads"}, {"⧉", "Copy link", "copy"},
             {"↗", "Open externally", "external"}, {"▣", "QR scan", "qr"},
             {"◑", "Dark web", "dark"}, {"◉", "Site controls", "site"},
-            // page 3: v0.4.0 page tools
+            // page 3: v0.4.1 page tools
             {"▦", "Page tools", "pagetools"}, {"⛨", "Ad filters", "adfilters"},
             {"◎", "Mark as ad", "markad"}, {"⇩", "Downloads", "downloads"},
             {"↑", "Scroll top", "scrolltop"}, {"↓", "Scroll bottom", "scrollbottom"},
             {"⌂", "Add to home", "addhome"}, {"⇪", "Backup", "backup"},
             {"⚙", "Default browser", "defaultbrowser"}, {"ℹ", "Page info", "pageinfo"},
+            {"文", "Translate", "translate"}, {"☾", "Night filter", "night"},
         };
         Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         LinearLayout sheet = new LinearLayout(this);
@@ -1286,9 +1393,61 @@ public class MainActivity extends Activity {
             case "backup": backupDialog(); break;
             case "defaultbrowser": defaultBrowserSettings(); break;
             case "pageinfo": pageInfoDialog(); break;
+            case "translate": translatePage(); break;
+            case "night": nightFilterDialog(); break;
         }
     }
 
+    void exitFullscreen() {
+        if (customView == null) return;
+        ((FrameLayout) getWindow().getDecorView()).removeView(customView);
+        customView = null;
+        if (customViewCallback != null) customViewCallback.onCustomViewHidden();
+        customViewCallback = null;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+    }
+    void translatePage() {
+        Tab t = cur();
+        if (t == null || t.home || BrowserLogic.isInternalUrl(t.url)) {
+            toast("Open a web page first"); return;
+        }
+        String lang = prefs.getString("translate_lang", "en");
+        new AlertDialog.Builder(this).setTitle("Translate page")
+            .setMessage("Opens Google Translate (external service) for:\n" + t.url)
+            .setPositiveButton("Translate", (d, w) ->
+                newTab(t.incognito, BrowserLogic.translateUrl(t.url, lang)))
+            .setNegativeButton("Cancel", null).show();
+    }
+    void applyNightFilter() {
+        if (nightOverlay != null)
+            nightOverlay.setAlpha(BrowserLogic.nightFilterAlpha(
+                prefs.getInt("night_filter", 0)));
+    }
+    void nightFilterDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), dp(8));
+        TextView label = tv("Warm overlay " + prefs.getInt("night_filter", 0) + "%", 14, INK);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(60); bar.setProgress(prefs.getInt("night_filter", 0));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar b, int v, boolean u) {
+                prefs.edit().putInt("night_filter", v).apply();
+                label.setText("Warm overlay " + v + "%"); applyNightFilter();
+            }
+            public void onStartTrackingTouch(SeekBar b) {}
+            public void onStopTrackingTouch(SeekBar b) {}
+        });
+        form.addView(label); form.addView(bar);
+        new AlertDialog.Builder(this).setTitle("Night filter")
+            .setMessage("Separate from dark mode. 0% = off.")
+            .setView(form).setPositiveButton("Done", null)
+            .setNeutralButton("Off", (d, w) -> {
+                prefs.edit().putInt("night_filter", 0).apply(); applyNightFilter();
+            }).show();
+    }
     void togglePref(String key) {
         prefs.edit().putBoolean(key, !prefs.getBoolean(key, false)).apply();
     }
@@ -1461,7 +1620,7 @@ public class MainActivity extends Activity {
         cats.add(new SettingRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", scriptsSettings())));
-        cats.add(new SettingRow("About", "Venomeum Browser v0.4.0",
+        cats.add(new SettingRow("About", "Venomeum Browser v0.4.1",
             () -> settingsPage("About", aboutSettings())));
         settingsPage("Settings", cats);
     }
@@ -1494,6 +1653,10 @@ public class MainActivity extends Activity {
             () -> { togglePref("toolbar_top"); toast("Restart app to move toolbar"); }));
         r.add(new SettingRow("Homepage", prefs.getString("homepage", "about:home"),
             this::homepageDialog));
+        r.add(new SettingRow("Night filter",
+            prefs.getInt("night_filter", 0) + "% warm overlay", this::nightFilterDialog));
+        r.add(new SettingRow("Translate page", "External Google Translate",
+            this::translatePage));
         r.add(new SettingRow("Theme", "Monochrome halftone (home/About/empty only)", this::aboutDialog));
         r.add(new SettingRow("Auto-hide toolbar on scroll",
             prefs.getBoolean("auto_hide_toolbar", false) ? "On" : "Off",
@@ -1598,7 +1761,7 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(new SettingRow("About Venomeum Browser", "v0.4.0 · clean-room WebView",
+        r.add(new SettingRow("About Venomeum Browser", "v0.4.1 · clean-room WebView",
             this::aboutDialog));
         r.add(new SettingRow("Venomeum Wallet", "Signing lives there, never here",
             () -> loadIn(cur(), "https://github.com/venomeum/venomeum-wallet")));
@@ -1809,7 +1972,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.0")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.1")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
@@ -2074,7 +2237,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- v0.4.0: ABP adblock engine ----------
+    // ---------- v0.4.1: ABP adblock engine ----------
     void parseAbpText(String text) {
         if (text == null) return;
         for (String line : text.split("\n")) {
@@ -2237,7 +2400,7 @@ public class MainActivity extends Activity {
             + "prompt('VMH_PICK:'+sel(e.target));},true);})();", null);
     }
 
-    // ---------- v0.4.0: dark mode ----------
+    // ---------- v0.4.1: dark mode ----------
     void applyDarkMode(WebSettings s) {
         boolean dark = prefs.getBoolean("dark_web", false);
         // Framework algorithmic darkening (API 33+) via reflection so older
@@ -2254,7 +2417,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
-    // ---------- v0.4.0: page tools ----------
+    // ---------- v0.4.1: page tools ----------
     void pageToolsDialog() {
         Tab t = cur();
         if (t == null || t.home) { toast("Open a page first"); return; }
@@ -2382,7 +2545,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) { toast("Offline save failed: " + e.getMessage()); }
     }
 
-    // ---------- v0.4.0: download manager ----------
+    // ---------- v0.4.1: download manager ----------
     void downloadLocationDialog() {
         String[] names = {"Public Downloads folder", "Documents folder", "App folder (private)"};
         String[] keys = {"public", "documents", "app"};
@@ -2471,7 +2634,7 @@ public class MainActivity extends Activity {
             }).show();
     }
 
-    // ---------- v0.4.0: bookmarks / backup / shortcuts ----------
+    // ---------- v0.4.1: bookmarks / backup / shortcuts ----------
     void bookmarksDialog() {
         JSONArray a = loadArray("bookmarks");
         LinearLayout col = new LinearLayout(this);
@@ -2669,7 +2832,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) { toast("Export failed: " + e.getMessage()); }
     }
 
-    // ---------- v0.4.0: misc settings ----------
+    // ---------- v0.4.1: misc settings ----------
     void defaultBrowserSettings() {
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -2715,7 +2878,7 @@ public class MainActivity extends Activity {
             }).setNegativeButton("Cancel", null).show();
     }
 
-    // ---------- v0.4.0: long-press menu ----------
+    // ---------- v0.4.1: long-press menu ----------
     boolean longPressMenu(Tab tab) {
         WebView.HitTestResult hit = tab.wv.getHitTestResult();
         if (hit == null || hit.getExtra() == null) return false;
