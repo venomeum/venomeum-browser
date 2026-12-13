@@ -20,8 +20,47 @@ public final class BrowserLogic {
         return "https://duckduckgo.com/?q=" + q; // default
     }
 
+    /** Built-in fallback TLDs used until assets/tlds.txt loads (lazy, v0.4.4). */
+    public static final java.util.Set<String> FALLBACK_TLDS =
+        new java.util.HashSet<>(java.util.Arrays.asList(
+            "com","net","org","io","co","ai","app","dev","me","info","biz","xyz",
+            "site","online","store","tech","blog","news","id","uk","us","de","jp",
+            "edu","gov","mil","int","onion","local","tv","cc","gg","sh","fm","ly","to"));
+    /** True when host's final label is a known TLD (or punycode xn--). */
+    public static boolean hasKnownTld(String host, java.util.Set<String> tlds) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase();
+        int colon = h.lastIndexOf(':');
+        if (colon > 0 && h.substring(colon + 1).matches("[0-9]+")) h = h.substring(0, colon);
+        int dot = h.lastIndexOf('.');
+        if (dot < 0 || dot == h.length() - 1) return false;
+        String tld = h.substring(dot + 1);
+        if (tld.startsWith("xn--")) return true;
+        java.util.Set<String> set = (tlds == null || tlds.isEmpty()) ? FALLBACK_TLDS : tlds;
+        return set.contains(tld);
+    }
+    /** Parse assets/tlds.txt content (one TLD/line, # comments). */
+    public static java.util.Set<String> parseTldList(String text) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (text == null) return out;
+        for (String line : text.split("\\n")) {
+            String t = line.trim().toLowerCase();
+            if (t.startsWith(".")) t = t.substring(1);
+            if (!t.isEmpty() && !t.startsWith("#") && t.matches("[a-z0-9-]+")) out.add(t);
+        }
+        return out;
+    }
     /** Turn address-bar text into a URL (or a search URL). */
     public static String normalizeInput(String raw, String engine) {
+        return normalizeInput(raw, engine, null);
+    }
+    /**
+     * Smart URL-vs-search (v0.4.4, TLD-aware): "example.com" navigates,
+     * "notes.txt" / "hello.worldx" search (unknown TLD), localhost/IP/
+     * host:port navigate, spaces always search.
+     */
+    public static String normalizeInput(String raw, String engine,
+            java.util.Set<String> tlds) {
         if (raw == null) return "about:home";
         String s = raw.trim();
         if (s.isEmpty() || s.equals("about:home") || s.equals("venomeum://home")) return "about:home";
@@ -29,13 +68,77 @@ public final class BrowserLogic {
         if (lower.startsWith("http://") || lower.startsWith("https://")
                 || lower.startsWith("about:") || lower.startsWith("data:")) return s;
         boolean hasSpace = s.contains(" ") || s.contains("\t");
+        if (hasSpace) return searchUrl(engine, s);
         String hostPart = s.split("[/?#]")[0];
-        boolean looksHost = hostPart.equals("localhost") || hostPart.startsWith("localhost:")
-                || hostPart.matches("(?i)[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?")
-                || hostPart.matches("[0-9]+(\\.[0-9]+){3}(:[0-9]+)?");
-        if (hasSpace || !looksHost) return searchUrl(engine, s);
+        boolean ip = hostPart.matches("[0-9]+(\\.[0-9]+){3}(:[0-9]+)?");
+        boolean localhost = hostPart.equalsIgnoreCase("localhost")
+                || hostPart.toLowerCase().startsWith("localhost:");
+        boolean hostShape = hostPart.matches("(?i)[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]+)?");
+        boolean looksHost = ip || localhost || (hostShape && hasKnownTld(hostPart, tlds));
+        if (!looksHost) return searchUrl(engine, s);
         return "https://" + s;
     }
+    /**
+     * Inline history autocomplete (v0.4.4): best candidate whose
+     * scheme/www-stripped form starts with the typed prefix. Returns the
+     * full completion text to show (typed prefix + remainder), or null.
+     */
+    public static String inlineCompletion(String typed,
+            java.util.List<String> candidates) {
+        if (typed == null || candidates == null) return null;
+        String q = typed.trim().toLowerCase();
+        if (q.length() < 2 || q.contains(" ") || q.contains("://")) return null;
+        String best = null;
+        for (String c : candidates) {
+            if (c == null) continue;
+            String v = c.trim();
+            String stripped = v.replaceFirst("(?i)^https?://", "")
+                               .replaceFirst("(?i)^www\\.", "");
+            String low = stripped.toLowerCase();
+            // URL-like only: titles ("GitHub home") never inline-complete.
+            if (stripped.contains(" ") || !stripped.split("[/?#]")[0].contains(".")) continue;
+            if (low.startsWith(q) && low.length() > q.length()
+                    && (best == null || stripped.length() < best.length()))
+                best = stripped;
+        }
+        return best == null ? null : typed.trim() + best.substring(q.length());
+    }
+    // ---------- v0.4.4: reader mode ----------
+    public static int clampReaderFont(int sp) { return Math.max(14, Math.min(24, sp)); }
+    public static int readerWordCount(String text) {
+        if (text == null || text.trim().isEmpty()) return 0;
+        return text.trim().split("\\s+").length;
+    }
+    /** Collapse 3+ blank lines / trailing spaces from extracted article text. */
+    public static String cleanReaderText(String text) {
+        if (text == null) return "";
+        String t = text.replace("\r\n", "\n").replaceAll("[ \t]+\n", "\n");
+        t = t.replaceAll("\n{3,}", "\n\n").trim();
+        return t;
+    }
+    public static boolean isReaderCandidate(String text) {
+        return readerWordCount(text) >= 40;
+    }
+    public static int readerMinutes(String text) {
+        return Math.max(1, (readerWordCount(text) + 199) / 200);
+    }
+    // ---------- v0.4.4: performance / memory trim ----------
+    /** Trim action for ComponentCallbacks2 levels: 0 none, 1 caches, 2 caches+logs. */
+    public static int trimAction(int level) {
+        if (level >= 80) return 2;       // TRIM_MEMORY_COMPLETE / onLowMemory
+        if (level >= 40) return 2;       // BACKGROUND+
+        if (level >= 15) return 1;       // RUNNING_LOW / UI_HIDDEN(20)
+        return 0;
+    }
+    public static String coldStartLabel(long ms) {
+        if (ms < 0) return "not measured yet";
+        return ms + " ms (onCreate → first frame)";
+    }
+    /** Crypto quick links are built only on demand; label is honest about keys. */
+    public static final String CRYPTO_BOUNDARY =
+        "No keys live in this browser and it never signs. "
+        + "Wallet/dApp links open pages only — signing, if any, happens in Venomeum Wallet.";
+
 
     public static String hostOf(String url) {
         try {

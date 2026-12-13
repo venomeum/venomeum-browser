@@ -97,7 +97,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.4.3 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.4 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -154,9 +154,9 @@ public class MainActivity extends Activity {
     String defaultMobileUA = "";
     LinearLayout chrome;
     // v0.4.1 ABP engine state
-    final Set<String> abpHosts = new HashSet<>();
-    final Set<String> abpExceptions = new HashSet<>();
-    final List<String[]> cosmeticRules = new ArrayList<>();
+    final Set<String> abpHosts = Collections.synchronizedSet(new HashSet<>());
+    final Set<String> abpExceptions = Collections.synchronizedSet(new HashSet<>());
+    final List<String[]> cosmeticRules = Collections.synchronizedList(new ArrayList<>());
     int abpRuleCount;
     // v0.4.1 favicon cache (origin -> icon, memory only) + fullscreen + night filter
     final Map<String, Bitmap> faviconCache = new HashMap<>();
@@ -169,15 +169,28 @@ public class MainActivity extends Activity {
     final Handler uiHandler = new Handler(Looper.getMainLooper());
     int suggestionGen;
     Runnable pendingSuggestion;
+    // v0.4.4: TLD-aware address bar, cold-start timing, lazy crypto, reader
+    volatile java.util.Set<String> tldSet; // assets/tlds.txt, loaded off-thread
+    long coldStartMs = -1;
+    boolean cryptoModuleLoaded; // wallet/dApp links built only on demand
+    boolean applyingCompletion;
+    String normalize(String raw) {
+        return BrowserLogic.normalizeInput(raw, engine(), tldSet);
+    }
 
     // ---------- lifecycle ----------
     @Override protected void onCreate(Bundle b) {
+        final long createStart = System.nanoTime();
         super.onCreate(b);
         prefs = getSharedPreferences("venomeum-browser", MODE_PRIVATE);
         // v0.4.3 WebView debugging (chrome://inspect), default OFF.
         try { WebView.setWebContentsDebuggingEnabled(
             prefs.getBoolean("webview_debugging", false)); } catch (Exception ignored) {}
-        loadBlocklist(); loadAbpRules();
+        loadBlocklist(); // small built-in list, needed before first page
+        // v0.4.4 lazy init: ABP subscription cache + TLD list load off the
+        // main thread; browsing/adblock catch up when they land (sets are
+        // synchronized). Crypto links are not built at startup at all.
+        new Thread(() -> { loadAbpRules(); loadTldList(); }, "vmh-lazy-init").start();
         buildUi();
         Intent in = getIntent();
         String intentUrl = urlFromIntent(in);
@@ -188,6 +201,10 @@ public class MainActivity extends Activity {
         }
         if (tabs.isEmpty()) newTab(false, prefs.getString("homepage", "about:home"));
         showTab(Math.min(current, tabs.size() - 1));
+        if (root != null) root.post(() -> {
+            coldStartMs = (System.nanoTime() - createStart) / 1000000L;
+            prefs.edit().putLong("last_cold_start_ms", coldStartMs).apply();
+        });
         checkWebViewHealth();
     }
 
@@ -210,12 +227,12 @@ public class MainActivity extends Activity {
             String q = in.getStringExtra("query");
             if (q == null) q = in.getStringExtra(android.app.SearchManager.QUERY);
             if (q != null && !q.trim().isEmpty())
-                return BrowserLogic.normalizeInput(q, engine());
+                return normalize(q);
         }
         if (Intent.ACTION_SEND.equals(action)) {
             String text = in.getStringExtra(Intent.EXTRA_TEXT);
             if (text != null && !text.trim().isEmpty())
-                return BrowserLogic.normalizeInput(text.trim(), engine());
+                return normalize(text.trim());
         }
         return null;
     }
@@ -225,6 +242,28 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() { super.onPause(); saveSession(); }
+
+    // v0.4.4 memory trim: drop caches/logs, never tabs or user data.
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        trimMemory(BrowserLogic.trimAction(level));
+    }
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        trimMemory(2);
+    }
+    void trimMemory(int action) {
+        if (action <= 0) return;
+        faviconCache.clear();
+        hideSuggestions();
+        if (action >= 2) for (Tab t : tabs) { t.resources.clear(); t.netlog.clear(); }
+    }
+    void loadTldList() {
+        try (InputStream is = getAssets().open("tlds.txt")) {
+            tldSet = BrowserLogic.parseTldList(
+                new String(readAll(is), StandardCharsets.UTF_8));
+        } catch (Exception ignored) { /* fallback TLDs in BrowserLogic */ }
+    }
 
     @Override public boolean onKeyDown(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP) {
@@ -413,7 +452,7 @@ public class MainActivity extends Activity {
         menu.setOnClickListener(v -> menuDialog());
         address.setOnEditorActionListener((v, action, ev) -> {
             hideSuggestions();
-            loadIn(cur(), BrowserLogic.normalizeInput(address.getText().toString(), engine()));
+            loadIn(cur(), normalize(address.getText().toString()));
             address.clearFocus();
             return true;
         });
@@ -516,7 +555,7 @@ public class MainActivity extends Activity {
             homeSearch.setBackground(box(BG2, focus ? INK : BORDER, 24)));
         homeSearch.setOnEditorActionListener((v, a, e) -> {
             hideSuggestions();
-            loadIn(cur(), BrowserLogic.normalizeInput(homeSearch.getText().toString(), engine()));
+            loadIn(cur(), normalize(homeSearch.getText().toString()));
             return true;
         });
         attachSuggestions(homeSearch);
@@ -1447,6 +1486,7 @@ public class MainActivity extends Activity {
             {"⌂", "Add to home", "addhome"}, {"⇪", "Backup", "backup"},
             {"⚙", "Default browser", "defaultbrowser"}, {"ℹ", "Page info", "pageinfo"},
             {"文", "Translate", "translate"}, {"☾", "Night filter", "night"},
+            {"☰", "Reader mode", "reader"}, {"✌", "Wallet / dApps", "crypto"},
         };
         Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         LinearLayout sheet = new LinearLayout(this);
@@ -1599,9 +1639,127 @@ public class MainActivity extends Activity {
             case "pageinfo": pageInfoDialog(); break;
             case "translate": translatePage(); break;
             case "night": nightFilterDialog(); break;
+            case "reader": readerMode(); break;
+            case "crypto": cryptoDialog(); break;
         }
     }
 
+    // ---------- v0.4.4: reader mode ----------
+    void readerMode() {
+        Tab t = cur();
+        if (t == null || t.home || BrowserLogic.isInternalUrl(t.url)) {
+            toast("Open an article page first"); return;
+        }
+        String js = "(function(){try{"
+            + "var root=document.querySelector('article')||document.querySelector('main')"
+            + "||document.body;var clone=root.cloneNode(true);"
+            + "clone.querySelectorAll('script,style,nav,header,footer,aside,form,button,"
+            + "iframe,svg,noscript,figure,video,audio').forEach(function(e){e.remove();});"
+            + "var parts=[];clone.querySelectorAll('h1,h2,h3,p,li,blockquote,pre')"
+            + ".forEach(function(e){var x=(e.innerText||'').trim();"
+            + "if(x.length>1)parts.push(x);});"
+            + "var text=parts.length?parts.join('\n\n'):(clone.innerText||'').trim();"
+            + "return JSON.stringify({title:document.title||'',"
+            + "text:text.substring(0,60000)});"
+            + "}catch(e){return JSON.stringify({title:'',text:''});}})();";
+        t.wv.evaluateJavascript(js, value -> {
+            String title = t.title, text = "";
+            try {
+                String inner = new JSONObject("{\"v\":" + value + "}").optString("v", "");
+                JSONObject o = new JSONObject(inner);
+                title = o.optString("title", t.title);
+                text = BrowserLogic.cleanReaderText(o.optString("text", ""));
+            } catch (Exception ignored) {}
+            if (!BrowserLogic.isReaderCandidate(text)) {
+                toast("Reader mode: not enough article text on this page");
+                return;
+            }
+            showReader(title, BrowserLogic.hostOf(t.url), text);
+        });
+    }
+    void showReader(String title, String host, String text) {
+        Dialog dlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG); // clean monochrome, no motif behind text
+        col.setPadding(dp(20), dp(16), dp(20), dp(12));
+        TextView head = tv(title == null || title.isEmpty() ? "Reader" : title, 20, INK);
+        head.setTypeface(null, android.graphics.Typeface.BOLD);
+        TextView meta = tv(host + " · " + BrowserLogic.readerWordCount(text)
+            + " words · ~" + BrowserLogic.readerMinutes(text) + " min · Reader mode", 12, MUTED);
+        meta.setPadding(0, dp(6), 0, dp(12));
+        TextView body = tv(text, BrowserLogic.clampReaderFont(
+            prefs.getInt("reader_font", 17)), INK);
+        body.setLineSpacing(dp(4), 1.25f);
+        body.setTextIsSelectable(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        Button smaller = btn("A−"), bigger = btn("A+"), exit = btn("Exit reader");
+        smaller.setOnClickListener(v -> {
+            int f = BrowserLogic.clampReaderFont(prefs.getInt("reader_font", 17) - 1);
+            prefs.edit().putInt("reader_font", f).apply(); body.setTextSize(f);
+        });
+        bigger.setOnClickListener(v -> {
+            int f = BrowserLogic.clampReaderFont(prefs.getInt("reader_font", 17) + 1);
+            prefs.edit().putInt("reader_font", f).apply(); body.setTextSize(f);
+        });
+        exit.setOnClickListener(v -> dlg.dismiss());
+        bar.addView(smaller); bar.addView(bigger); bar.addView(exit);
+        col.addView(head); col.addView(meta); col.addView(scroll); col.addView(bar);
+        dlg.setContentView(col);
+        dlg.show();
+    }
+    // ---------- v0.4.4: lazy crypto layer (built only on demand) ----------
+    void cryptoDialog() {
+        cryptoModuleLoaded = true; // first tap pays the (tiny) build cost
+        String[][] links = {
+            {"Venomeum Wallet", "Signing lives there, never here",
+                "https://github.com/venomeum/venomeum-wallet"},
+            {"Venomeum home", "venomeum.github.io",
+                "https://venomeum.github.io/"},
+            {"Venomeum NFT mint", "Free mint page (testnet live)",
+                "https://venomeum.github.io/mint.html"},
+            {"Venomeum Browser source", "github.com/venomeum/venomeum-browser",
+                "https://github.com/venomeum/venomeum-browser"}};
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        col.addView(tv("Wallet / dApps (lazy module)", 16, INK));
+        TextView note = tv(BrowserLogic.CRYPTO_BOUNDARY, 12, MUTED);
+        note.setPadding(0, dp(8), 0, dp(8));
+        col.addView(note);
+        AlertDialog[] holder = new AlertDialog[1];
+        for (String[] link : links) {
+            TextView row = tv(link[0] + "\n" + link[1], 14, INK);
+            row.setMinimumHeight(dp(52)); row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setClickable(true);
+            row.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                loadIn(cur(), link[2]);
+            });
+            col.addView(row); col.addView(divider());
+        }
+        holder[0] = new AlertDialog.Builder(this).setView(col)
+            .setNegativeButton("Close", null).create();
+        holder[0].show();
+    }
+    String diagnosticsText() {
+        long ms = coldStartMs >= 0 ? coldStartMs
+            : prefs.getLong("last_cold_start_ms", -1);
+        return "Cold start: " + BrowserLogic.coldStartLabel(ms)
+            + "\nTLD list: " + (tldSet == null ? "loading (fallback active)"
+                : tldSet.size() + " TLDs loaded")
+            + "\nABP rules: " + abpRuleCount + " · built-in hosts: " + blocklist.size()
+            + "\nCrypto module: " + (cryptoModuleLoaded
+                ? "loaded on demand" : "not loaded (zero startup cost)")
+            + "\nWebView: " + webViewHealth()
+            + "\nTabs open: " + tabs.size() + " / " + MAX_TABS;
+    }
     void exitFullscreen() {
         if (customView == null) return;
         ((FrameLayout) getWindow().getDecorView()).removeView(customView);
@@ -1882,6 +2040,7 @@ public class MainActivity extends Activity {
         field.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s2, int a, int b, int c) {}
             public void onTextChanged(CharSequence s2, int a, int b, int c) {
+                if (applyingCompletion) return;
                 scheduleSuggestions(field, s2 == null ? "" : s2.toString());
             }
             public void afterTextChanged(Editable s2) {}
@@ -1915,6 +2074,17 @@ public class MainActivity extends Activity {
             hideSuggestions(); return;
         }
         int gen = ++suggestionGen;
+        // v0.4.4 inline history autocomplete: completion shown selected,
+        // typing/backspace overwrites it, Enter accepts the full text.
+        if (!applyingCompletion && field.getSelectionStart() == q.length()) {
+            String full = BrowserLogic.inlineCompletion(q, offlineCandidates());
+            if (full != null && full.length() > q.length()) {
+                applyingCompletion = true;
+                field.setText(full);
+                field.setSelection(q.length(), full.length());
+                applyingCompletion = false;
+            }
+        }
         // Offline (history/bookmarks) first — instant, nothing leaves device.
         java.util.List<String> offline =
             BrowserLogic.offlineSuggestions(q, offlineCandidates(), 4);
@@ -1929,7 +2099,7 @@ public class MainActivity extends Activity {
                     conn = (HttpURLConnection) new URL(
                         BrowserLogic.suggestionUrl(eng, q)).openConnection();
                     conn.setConnectTimeout(4000); conn.setReadTimeout(4000);
-                    conn.setRequestProperty("User-Agent", "VenomeumBrowser/0.4.3");
+                    conn.setRequestProperty("User-Agent", "VenomeumBrowser/0.4.4");
                     try (InputStream is = conn.getInputStream()) {
                         String text = new String(readAll(is), StandardCharsets.UTF_8);
                         remote = BrowserLogic.parseSuggestions(text, 8);
@@ -1965,7 +2135,7 @@ public class MainActivity extends Activity {
             row.setClickable(true);
             row.setOnClickListener(v -> {
                 hideSuggestions();
-                loadIn(cur(), BrowserLogic.normalizeInput(item, engine()));
+                loadIn(cur(), normalize(item));
             });
             suggestionBox.addView(row);
         }
@@ -2156,7 +2326,7 @@ public class MainActivity extends Activity {
         cats.add(nestedRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", this::scriptsSettings)));
-        cats.add(nestedRow("About", "Venomeum Browser v0.4.3",
+        cats.add(nestedRow("About", "Venomeum Browser v0.4.4",
             () -> settingsPage("About", this::aboutSettings)));
         settingsStack.clear();
         settingsPage("Settings", () -> cats);
@@ -2328,8 +2498,14 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(nestedRow("About Venomeum Browser", "v0.4.3 · clean-room WebView",
+        r.add(nestedRow("About Venomeum Browser", "v0.4.4 · clean-room WebView",
             this::aboutDialog));
+        r.add(nestedRow("Diagnostics", "Cold start · TLDs · memory",
+            () -> new AlertDialog.Builder(this).setTitle("Diagnostics")
+                .setMessage(diagnosticsText())
+                .setPositiveButton("OK", null).show()));
+        r.add(closingRow("Wallet / dApps", "Lazy module · no keys here",
+            this::cryptoDialog));
         r.add(closingRow("Venomeum Wallet", "Signing lives there, never here",
             () -> loadIn(cur(), "https://github.com/venomeum/venomeum-wallet")));
         r.add(closingRow("Source code", "github.com/venomeum/venomeum-browser",
@@ -2656,14 +2832,15 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.3")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.4")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
                 + "Not a Via fork, not Chromium; no Via/Kiwi code or assets copied.\n\n"
                 + "Theme: Venomeum Wallet selective monochrome halftone.\n\n"
                 + "Credits:\nmuse.ai — main builder\ngemini.google.com — UI/UX\nclaude.ai — auditor\n\n"
-                + "Wallet boundary: no keys are held in this browser and it never signs. Signing happens in Venomeum Wallet — check approvals there.\n"
+                + "Wallet boundary: no keys are held in this browser and it never signs. Signing happens in Venomeum Wallet — check approvals there.\n\n"
+                + diagnosticsText() + "\n"
                 + "https://github.com/venomeum/venomeum-wallet")
             .setPositiveButton("OK", null).show();
     }
@@ -2763,7 +2940,7 @@ public class MainActivity extends Activity {
         if (req == REQ_QR) {
             String contents = data.getStringExtra("SCAN_RESULT");
             if (contents != null)
-                loadIn(cur(), BrowserLogic.normalizeInput(contents, engine()));
+                loadIn(cur(), normalize(contents));
             return;
         }
         if ((req == REQ_IMPORT || req == REQ_BACKUP_IMPORT) && data.getData() != null) {
@@ -3054,7 +3231,7 @@ public class MainActivity extends Activity {
         boolean adblock = siteBool(tab, "adblock", origin,
             prefs.getBoolean("adblock_default", true));
         String css = adblock ? BrowserLogic.cosmeticCss(
-            BrowserLogic.cosmeticSelectorsFor(BrowserLogic.hostOf(url), cosmeticRules)) : "";
+            BrowserLogic.cosmeticSelectorsFor(BrowserLogic.hostOf(url), new ArrayList<>(cosmeticRules))) : "";
         String custom = prefs.getString("custom_css", "");
         String all = (css + "\n" + custom).trim();
         if (all.isEmpty()) return;

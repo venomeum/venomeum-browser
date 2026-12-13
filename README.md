@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.4.3**, 213 KiB APK (218,343 bytes).
+Lightweight, private Android browser — **v0.4.4**, 221 KiB APK (226,596 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.3
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.4
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,8 +35,21 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.4.3)
+## Features (v0.4.4)
 
+- **v0.4.4 packaging-audit closure (Claude):** TLD-aware smart
+  URL-vs-search (`assets/tlds.txt`, 634 common gTLDs + ccTLDs, loaded
+  off-thread with built-in fallback — `example.com` navigates,
+  `notes.txt`/`hello.worldx` search, localhost/IP still navigate),
+  inline history autocomplete in the address bar (completion shown
+  selected, URL-like candidates only), reader mode (article extraction,
+  clean monochrome view, word count/read time, A−/A+ font 14–24sp,
+  selectable text, exit), performance (ABP cache + TLD list lazy-loaded
+  off the main thread, shared WebView setup, cold-start timing
+  onCreate→first frame in About/Diagnostics, `onTrimMemory`/
+  `onLowMemory` cache+log trim that never drops tabs or user data),
+  lazy crypto layer (Wallet/dApp quick links built only on first tap,
+  zero startup cost, honest no-keys/never-signs boundary). Tests 243/243.
 - **v0.4.3 remaining Via gaps:** expanded per-site sheet (13 toggles:
   JS, desktop, shield, cookies, third-party cookies, pop-ups, images,
   Wi-Fi-only images, force zoom, force dark, night filter, location,

@@ -291,6 +291,56 @@ public class BrowserLogicTest {
             "com.google.android.webview", "126").contains("OK"), true);
         eq("webview health missing", BrowserLogic.webViewHealthLabel("", "")
             .contains("not found"), true);
+
+        // v0.4.4 TLD-aware URL-vs-search
+        java.util.Set<String> tlds = BrowserLogic.parseTldList("# c\ncom\nio\nid\nmuseum\n.co\nbad line!\n");
+        eq("tld parse size", tlds.size(), 5);
+        eq("tld known", BrowserLogic.hasKnownTld("example.museum", tlds), true);
+        eq("tld unknown", BrowserLogic.hasKnownTld("example.worldx", tlds), false);
+        eq("tld punycode", BrowserLogic.hasKnownTld("example.xn--p1ai", tlds), true);
+        eq("tld port", BrowserLogic.hasKnownTld("example.com:8443", tlds), true);
+        eq("tld no dot", BrowserLogic.hasKnownTld("localhost", tlds), false);
+        eq("smart domain", BrowserLogic.normalizeInput("example.io/x", "duckduckgo", tlds), "https://example.io/x");
+        eq("smart cc", BrowserLogic.normalizeInput("venomeum.id", "duckduckgo", tlds), "https://venomeum.id");
+        eq("smart txt searches", BrowserLogic.normalizeInput("notes.txt", "duckduckgo", tlds), "https://duckduckgo.com/?q=notes.txt");
+        eq("smart unknown tld searches", BrowserLogic.normalizeInput("hello.worldx", "google", tlds), "https://www.google.com/search?q=hello.worldx");
+        eq("smart version searches", BrowserLogic.normalizeInput("1.2.3", "duckduckgo", tlds), "https://duckduckgo.com/?q=1.2.3");
+        eq("smart ip still url", BrowserLogic.normalizeInput("10.0.0.2:8080/a", "duckduckgo", tlds), "https://10.0.0.2:8080/a");
+        eq("smart localhost still url", BrowserLogic.normalizeInput("localhost:3000", "duckduckgo", tlds), "https://localhost:3000");
+        eq("smart fallback tld", BrowserLogic.normalizeInput("example.com", "duckduckgo", null), "https://example.com");
+        eq("smart fallback unknown", BrowserLogic.normalizeInput("example.zzzqq", "duckduckgo", null).startsWith("https://duckduckgo.com/"), true);
+        // inline autocomplete
+        java.util.List<String> hist = Arrays.asList(
+            "https://www.github.com/venomeum", "https://github.com/venomeum/venomeum-browser",
+            "GitHub home", "https://duckduckgo.com/");
+        eq("inline completion", BrowserLogic.inlineCompletion("git", hist), "github.com/venomeum");
+        eq("inline keeps typed case", BrowserLogic.inlineCompletion("Git", hist), "Github.com/venomeum");
+        eq("inline too short", BrowserLogic.inlineCompletion("g", hist), null);
+        eq("inline space none", BrowserLogic.inlineCompletion("git hub", hist), null);
+        eq("inline exact none", BrowserLogic.inlineCompletion("duckduckgo.com/", hist), null);
+        eq("inline no match", BrowserLogic.inlineCompletion("zzz", hist), null);
+        // reader mode
+        eq("reader font clamp lo", BrowserLogic.clampReaderFont(10), 14);
+        eq("reader font clamp hi", BrowserLogic.clampReaderFont(99), 24);
+        eq("reader font ok", BrowserLogic.clampReaderFont(17), 17);
+        eq("reader words", BrowserLogic.readerWordCount("one two  three\nfour"), 4);
+        eq("reader words empty", BrowserLogic.readerWordCount("  "), 0);
+        eq("reader clean", BrowserLogic.cleanReaderText("a  \n\n\n\nb\n"), "a\n\nb");
+        eq("reader candidate short", BrowserLogic.isReaderCandidate("too short"), false);
+        StringBuilder longText = new StringBuilder();
+        for (int i = 0; i < 50; i++) longText.append("word ");
+        eq("reader candidate long", BrowserLogic.isReaderCandidate(longText.toString()), true);
+        eq("reader minutes min", BrowserLogic.readerMinutes("hi"), 1);
+        // perf / trim / crypto boundary
+        eq("trim none", BrowserLogic.trimAction(5), 0);
+        eq("trim caches", BrowserLogic.trimAction(15), 1);
+        eq("trim ui hidden", BrowserLogic.trimAction(20), 1);
+        eq("trim background", BrowserLogic.trimAction(40), 2);
+        eq("trim complete", BrowserLogic.trimAction(80), 2);
+        eq("cold label", BrowserLogic.coldStartLabel(123).contains("123 ms"), true);
+        eq("cold label none", BrowserLogic.coldStartLabel(-1), "not measured yet");
+        eq("crypto boundary no keys", BrowserLogic.CRYPTO_BOUNDARY.contains("No keys"), true);
+        eq("crypto boundary never signs", BrowserLogic.CRYPTO_BOUNDARY.contains("never signs"), true);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }
