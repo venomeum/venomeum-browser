@@ -71,7 +71,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.3.0 — original clean-room WebView browser.
+ * Venomeum Browser v0.3.1 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -179,15 +179,15 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    // v0.3.0 Via-style chrome: address row + standardized 5-button toolbar
+    // v0.3.1 Via-style chrome: address row + standardized 5-button toolbar
     // (Back / Forward / Home / Tabs badge / Menu), each 48dp, evenly spaced.
     TextView iconBtn(String glyph, String desc) {
         TextView b = new TextView(this);
-        b.setText(glyph); b.setTextColor(INK); b.setTextSize(20);
+        b.setText(glyph); b.setTextColor(INK); b.setTextSize(22); b.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
         b.setGravity(Gravity.CENTER);
         b.setContentDescription(desc);
         b.setBackground(box(Color.TRANSPARENT, Color.TRANSPARENT, 8));
-        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(45), 1f));
         return b;
     }
 
@@ -211,9 +211,9 @@ public class MainActivity extends Activity {
         // Address row: site icon, PRIVATE badge, pill address, refresh/stop.
         LinearLayout addressRow = new LinearLayout(this);
         addressRow.setOrientation(LinearLayout.HORIZONTAL);
-        addressRow.setBackgroundColor(SURFACE2);
+        addressRow.setBackgroundColor(Color.parseColor("#E6121212")); // translucent overlay chrome
         addressRow.setGravity(Gravity.CENTER_VERTICAL);
-        addressRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+        addressRow.setPadding(dp(10), dp(4), dp(10), dp(4));
         siteBtn = btn("◉");
         siteBtn.setContentDescription("Site controls");
         siteBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -224,9 +224,9 @@ public class MainActivity extends Activity {
         address.setHintTextColor(MUTED); address.setTextColor(INK);
         address.setBackground(box(BG2, BORDER, 24)); // pill, 1px #262626
         address.setSingleLine(true);
-        address.setPadding(dp(16), dp(8), dp(16), dp(8));
+        address.setPadding(dp(16), dp(6), dp(16), dp(6)); address.setTextSize(14);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, dp(40), 1f);
         alp.setMargins(dp(6), 0, dp(6), 0);
         address.setLayoutParams(alp);
         refreshBtn = btn("↻");
@@ -238,7 +238,7 @@ public class MainActivity extends Activity {
         // Standardized 5-button toolbar.
         toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
-        toolbar.setBackgroundColor(SURFACE2);
+        toolbar.setBackgroundColor(Color.parseColor("#E6121212"));
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(4), 0, dp(4), 0);
         TextView back = iconBtn("‹", "Back");
@@ -247,7 +247,7 @@ public class MainActivity extends Activity {
         tabsBtn = btn("1"); // rounded-square badge with open-tab count
         tabsBtn.setContentDescription("Tabs");
         tabsBtn.setTextSize(14);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(45), 1f);
         tabsBtn.setLayoutParams(tlp);
         TextView menu = iconBtn("☰", "Menu");
         toolbar.addView(back); toolbar.addView(fwd); toolbar.addView(home);
@@ -285,7 +285,7 @@ public class MainActivity extends Activity {
         root.requestApplyInsets();
     }
 
-    // v0.3.0 Via-style start page: minimal top bar, centered mark, pill
+    // v0.3.1 Via-style start page: minimal top bar, centered mark, pill
     // search, dense 6-column monogram quick-link grid (18 = even 3 rows).
     void rebuildHome() {
         if (homeView != null) container.removeView(homeView);
@@ -296,7 +296,7 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(16), dp(8), dp(16), dp(24));
+        col.setPadding(dp(16), dp(4), dp(16), dp(24));
 
         // Minimal top bar: search trigger | Homepage | QR
         LinearLayout topBar = new LinearLayout(this);
@@ -321,17 +321,17 @@ public class MainActivity extends Activity {
             Bitmap bmp = BitmapFactory.decodeStream(is);
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(bmp);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(150), dp(150));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(120), dp(120));
             ilp.gravity = Gravity.CENTER_HORIZONTAL;
-            ilp.setMargins(0, dp(18), 0, dp(6));
+            ilp.setMargins(0, dp(12), 0, dp(4));
             iv.setLayoutParams(ilp);
             col.addView(iv);
         } catch (Exception ignored) {}
-        TextView brand = tv("VENOMEUM", 20, INK);
+        TextView brand = tv("VENOMEUM", 18, INK); brand.setLetterSpacing(0.18f);
         brand.setGravity(Gravity.CENTER); brand.setPadding(0, 0, 0, 0);
         col.addView(brand);
         TextView sub = tv("Lightweight · private · extension-lite", 12, MUTED);
-        sub.setGravity(Gravity.CENTER); sub.setPadding(0, dp(2), 0, dp(14));
+        sub.setGravity(Gravity.CENTER); sub.setPadding(0, dp(2), 0, dp(16));
         col.addView(sub);
 
         homeSearch = new EditText(this);
@@ -342,7 +342,7 @@ public class MainActivity extends Activity {
         homeSearch.setPadding(dp(18), dp(10), dp(18), dp(10));
         homeSearch.setImeOptions(EditorInfo.IME_ACTION_GO);
         homeSearch.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(45)));
         homeSearch.setOnFocusChangeListener((v, focus) ->
             homeSearch.setBackground(box(BG2, focus ? INK : BORDER, 24)));
         homeSearch.setOnEditorActionListener((v, a, e) -> {
@@ -352,7 +352,7 @@ public class MainActivity extends Activity {
         col.addView(homeSearch);
 
         TextView ql = tv("Quick links", 13, MUTED);
-        ql.setPadding(0, dp(18), 0, dp(8));
+        ql.setPadding(0, dp(16), 0, dp(4));
         ql.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         col.addView(ql);
@@ -386,7 +386,7 @@ public class MainActivity extends Activity {
             LinearLayout cell = new LinearLayout(this);
             cell.setOrientation(LinearLayout.VERTICAL);
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.setPadding(0, dp(6), 0, dp(6));
+            cell.setPadding(0, dp(8), 0, dp(8));
             cell.setContentDescription(label);
             TextView mono = new TextView(this);
             mono.setText(BrowserLogic.monogramFor(label, url));
@@ -397,9 +397,9 @@ public class MainActivity extends Activity {
             circle.setColor(SURFACE);
             circle.setStroke(Math.max(1, dp(1) / 2), BORDER);
             mono.setBackground(circle);
-            mono.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+            mono.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
             TextView lab = new TextView(this);
-            lab.setText(label); lab.setTextColor(MUTED); lab.setTextSize(10);
+            lab.setText(label); lab.setTextColor(MUTED); lab.setTextSize(11);
             lab.setGravity(Gravity.CENTER); lab.setSingleLine(true);
             lab.setEllipsize(android.text.TextUtils.TruncateAt.END);
             lab.setPadding(0, dp(4), 0, 0);
@@ -825,12 +825,12 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    // v0.3.0 translucent overlay tab switcher: compact rows over dimmed page.
+    // v0.3.1 translucent overlay tab switcher: compact rows over dimmed page.
     void tabsDialog() {
         Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(Color.parseColor("#E6121212")); // ~90% scrim surface
+        col.setBackgroundColor(Color.parseColor("#D90A0A0A")); // translucent overlay (Via-style)
         col.setPadding(dp(16), dp(16), dp(16), dp(12));
         TextView head = tv("Tabs (" + tabs.size() + "/" + MAX_TABS + " total, normal + private)", 15, INK);
         head.setPadding(0, 0, 0, dp(8)); col.addView(head);
@@ -848,7 +848,7 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(8), dp(6), dp(4), dp(6));
+            row.setPadding(dp(8), dp(8), dp(4), dp(8)); row.setMinimumHeight(dp(56));
             GradientDrawable bg = box(i == current ? SURFACE : Color.TRANSPARENT,
                 t.incognito ? Color.parseColor("#4A4A4A") : Color.TRANSPARENT, 8);
             if (t.incognito) bg.setStroke(Math.max(1, dp(1) / 2),
@@ -867,7 +867,7 @@ public class MainActivity extends Activity {
             circle.setColor(SURFACE2);
             circle.setStroke(Math.max(1, dp(1) / 2), BORDER);
             mono.setBackground(circle);
-            mono.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
+            mono.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
             row.addView(mono);
 
             LinearLayout texts = new LinearLayout(this);
@@ -915,6 +915,8 @@ public class MainActivity extends Activity {
         actions.addView(plus); actions.addView(np);
         col.addView(actions);
 
+        col.setTranslationY(dp(32)); col.setAlpha(0f);
+        col.animate().translationY(0).alpha(1f).setDuration(160).start();
         dlg.setContentView(col);
         Window w = dlg.getWindow();
         if (w != null) {
@@ -926,7 +928,7 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    // v0.3.0 slide-up menu sheet: #1A1A1A, 5x2 grid, 2 pages with dots +
+    // v0.3.1 slide-up menu sheet: #1A1A1A, 5x2 grid, 2 pages with dots +
     // swipe, Exit + dismiss chevron. All actions wired to existing features.
     void menuDialog() {
         Tab t = cur();
@@ -947,8 +949,8 @@ public class MainActivity extends Activity {
         Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setBackground(box(Color.parseColor("#1A1A1A"), BORDER, 16));
-        sheet.setPadding(dp(12), dp(14), dp(12), dp(10));
+        sheet.setBackground(box(Color.parseColor("#E61A1A1A"), BORDER, 16)); // translucent sheet
+        sheet.setPadding(dp(12), dp(16), dp(12), dp(8));
 
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(5);
@@ -990,12 +992,12 @@ public class MainActivity extends Activity {
                 cell.setContentDescription(actions[i][1]);
                 TextView glyph = new TextView(this);
                 glyph.setText(actions[i][0]);
-                glyph.setTextColor(INK); glyph.setTextSize(20);
+                glyph.setTextColor(INK); glyph.setTextSize(22); glyph.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
                 glyph.setGravity(Gravity.CENTER);
                 glyph.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(36)));
                 TextView lab = new TextView(this);
                 lab.setText(actions[i][1]);
-                lab.setTextColor(MUTED); lab.setTextSize(10);
+                lab.setTextColor(MUTED); lab.setTextSize(11);
                 lab.setGravity(Gravity.CENTER); lab.setSingleLine(true);
                 lab.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 cell.addView(glyph); cell.addView(lab);
@@ -1030,6 +1032,8 @@ public class MainActivity extends Activity {
             return false;
         });
 
+        sheet.setTranslationY(dp(48)); sheet.setAlpha(0f);
+        sheet.animate().translationY(0).alpha(1f).setDuration(180).start();
         dlg.setContentView(sheet);
         Window w = dlg.getWindow();
         if (w != null) {
@@ -1214,7 +1218,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // v0.3.0 flat searchable settings hierarchy: 6 categories, flat 56dp
+    // v0.3.1 flat searchable settings hierarchy: 6 categories, flat 56dp
     // rows with muted current-value sublabels. No feature removed.
     static class SettingRow {
         final String label, value; final Runnable action;
@@ -1241,7 +1245,7 @@ public class MainActivity extends Activity {
         cats.add(new SettingRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", scriptsSettings())));
-        cats.add(new SettingRow("About", "Venomeum Browser v0.3.0",
+        cats.add(new SettingRow("About", "Venomeum Browser v0.3.1",
             () -> settingsPage("About", aboutSettings())));
         settingsPage("Settings", cats);
     }
@@ -1324,7 +1328,7 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(new SettingRow("About Venomeum Browser", "v0.3.0 · clean-room WebView",
+        r.add(new SettingRow("About Venomeum Browser", "v0.3.1 · clean-room WebView",
             this::aboutDialog));
         r.add(new SettingRow("Venomeum Wallet", "Signing lives there, never here",
             () -> loadIn(cur(), "https://github.com/venomeum/venomeum-wallet")));
@@ -1535,7 +1539,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.3.0")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.3.1")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "

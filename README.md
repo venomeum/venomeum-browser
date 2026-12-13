@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.3.0**, 165 KiB APK (169,052 bytes).
+Lightweight, private Android browser — **v0.3.1**, 165 KiB APK (169,052 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.3.0
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.3.1
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,7 +35,10 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.3.0)
+## Features (v0.3.1)
+
+- Via-reference polish (v0.3.1): inspected the user-supplied Via 4.3.7 APK resources for structural metrics only (obfuscated names; common 45dp chrome, 8/12/16dp spacing scale) — no Via code/assets/icons/strings copied. 45dp translucent chrome, lighter 22sp glyphs, 40dp pill address, smaller 120dp home mark with letterspaced brand, 48dp quick-link circles/11sp labels, translucent menu sheet + tab overlay with slide-up animation, 56dp tab rows.
+
 
 - Tabs: up to 12 WebView tabs (12 total across normal + private), tab
   switcher with per-tab close, session restore, per-tab history. At the cap,
