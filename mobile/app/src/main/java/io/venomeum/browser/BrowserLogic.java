@@ -105,4 +105,111 @@ public final class BrowserLogic {
         String regex = rb.append("$").toString();
         return Pattern.matches(regex, path);
     }
+
+    // ---------- v0.2.0: per-site precedence ----------
+    /** Per-site override wins over the global default; null = no override. */
+    public static boolean resolveSiteSetting(Boolean override, boolean globalDefault) {
+        return override != null ? override : globalDefault;
+    }
+
+    public static boolean isInternalUrl(String url) {
+        if (url == null || url.isEmpty()) return true;
+        String u = url.toLowerCase();
+        return !(u.startsWith("http://") || u.startsWith("https://"));
+    }
+
+    public static String schemeOf(String url) {
+        if (url == null) return "";
+        int i = url.indexOf(':');
+        return i <= 0 ? "" : url.substring(0, i).toLowerCase();
+    }
+
+    /** Human label for the site sheet header. */
+    public static String siteStatusLabel(String url, boolean customRules) {
+        if (isInternalUrl(url)) return "Internal page · Site rules unavailable";
+        String scheme = schemeOf(url);
+        String base = scheme.equals("https") ? "HTTPS"
+            : scheme.equals("http") ? "HTTP (Unencrypted)" : scheme.toUpperCase();
+        return base + (customRules ? " · Custom site rules active" : " · Using global defaults");
+    }
+
+    // ---------- v0.2.0: tab-limit recovery ----------
+    /**
+     * Index of the tab to replace at the 12-tab cap: least-recently-used
+     * non-private tab (never the current one if avoidable); if every other
+     * tab is private, the LRU private tab. -1 if no candidate.
+     */
+    public static int oldestReplaceableTab(long[] lastUsed, boolean[] incognito, int currentIdx) {
+        int best = -1;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < lastUsed.length; i++) {
+                if (i == currentIdx) continue;
+                if (pass == 0 && incognito[i]) continue;
+                if (best < 0 || lastUsed[i] < lastUsed[best]) best = i;
+            }
+            if (best >= 0) return best;
+        }
+        return best;
+    }
+
+    // ---------- v0.2.0: extension-lite validation ----------
+    /** Null if the pattern is in the supported subset, else a plain reason. */
+    public static String validateMatchPattern(String pattern) {
+        if (pattern == null || pattern.trim().isEmpty()) return "Empty match pattern";
+        String p = pattern.trim();
+        if (p.equals("<all_urls>")) return null;
+        int sep = p.indexOf("://");
+        if (sep < 0) return "Match pattern \"" + p + "\" has no scheme (expected e.g. *://*.example.com/*)";
+        String scheme = p.substring(0, sep).toLowerCase();
+        if (!scheme.equals("*") && !scheme.equals("http") && !scheme.equals("https"))
+            return "Match pattern \"" + p + "\" uses unsupported scheme \"" + scheme
+                + "\" (only *, http, https, <all_urls>)";
+        String rest = p.substring(sep + 3);
+        String host = rest.split("/")[0];
+        if (host.isEmpty()) return "Match pattern \"" + p + "\" has no host";
+        if (host.contains(":"))
+            return "Match pattern \"" + p + "\" includes a port, which extension-lite does not support";
+        return null;
+    }
+
+    /**
+     * Validate a parsed extension zip. Returns null when installable, else a
+     * specific, user-facing reason (never a bare "failed").
+     */
+    public static String validateExtensionZip(boolean hasManifest, boolean manifestParses,
+            boolean hasContentScripts, int matchCount, int scriptFileCount,
+            int missingFileCount, String firstBadPattern) {
+        if (!hasManifest) return "No manifest.json found in the zip. Extension-lite needs an unpacked extension zip with manifest.json at its root (or in one top folder).";
+        if (!manifestParses) return "manifest.json is not valid JSON, so it cannot be read.";
+        if (!hasContentScripts) return "manifest.json has no content_scripts. Background pages, popups and chrome.* APIs are not supported by extension-lite — only content scripts inject into pages.";
+        if (matchCount == 0) return "content_scripts declares no matches, so the script would never run on any page.";
+        if (firstBadPattern != null) return firstBadPattern;
+        if (scriptFileCount == 0 && missingFileCount == 0)
+            return "content_scripts lists no js or css files to inject.";
+        if (missingFileCount > 0)
+            return missingFileCount + " file(s) named in manifest.json are missing from the zip.";
+        return null;
+    }
+
+    /** Validate userscript source. Null when installable. */
+    public static String validateUserscript(String code) {
+        if (code == null || code.trim().isEmpty()) return "The file is empty.";
+        String trimmed = code.trim();
+        if (trimmed.startsWith("{") || trimmed.startsWith("["))
+            return "This looks like JSON, not a userscript (.user.js) or extension zip.";
+        if (trimmed.startsWith("<"))
+            return "This looks like HTML/XML, not a userscript (.user.js) or extension zip.";
+        return null;
+    }
+
+    // ---------- v0.2.0: find / zoom helpers ----------
+    public static String findCountLabel(int activeIndex, int total) {
+        if (total <= 0) return "0/0";
+        int shown = Math.max(1, Math.min(activeIndex + 1, total));
+        return shown + "/" + total;
+    }
+
+    public static int clampTextZoom(int pct) {
+        return Math.max(85, Math.min(150, pct));
+    }
 }

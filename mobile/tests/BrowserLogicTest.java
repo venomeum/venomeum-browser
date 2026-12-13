@@ -37,6 +37,54 @@ public class BrowserLogicTest {
         eq("blocked sub2", BrowserLogic.isBlockedHost("x.ads.example.com", bl), true);
         eq("not blocked lookalike", BrowserLogic.isBlockedHost("notdoubleclick.net", bl), false);
         eq("origin", BrowserLogic.originOf("https://Example.com:8443/a"), "https://example.com:8443");
+        // per-site precedence (v0.2.0)
+        eq("override wins on", BrowserLogic.resolveSiteSetting(Boolean.TRUE, false), true);
+        eq("override wins off", BrowserLogic.resolveSiteSetting(Boolean.FALSE, true), false);
+        eq("no override global on", BrowserLogic.resolveSiteSetting(null, true), true);
+        eq("no override global off", BrowserLogic.resolveSiteSetting(null, false), false);
+        eq("internal home", BrowserLogic.isInternalUrl("about:home"), true);
+        eq("internal file", BrowserLogic.isInternalUrl("file:///x"), true);
+        eq("not internal https", BrowserLogic.isInternalUrl("https://example.com"), false);
+        eq("scheme", BrowserLogic.schemeOf("WalletConnect://x"), "walletconnect");
+        eq("status https default", BrowserLogic.siteStatusLabel("https://example.com/a", false),
+            "HTTPS · Using global defaults");
+        eq("status http custom", BrowserLogic.siteStatusLabel("http://example.com/a", true),
+            "HTTP (Unencrypted) · Custom site rules active");
+        eq("status internal", BrowserLogic.siteStatusLabel("about:home", false),
+            "Internal page · Site rules unavailable");
+        // tab-limit recovery (v0.2.0)
+        eq("lru non-private", BrowserLogic.oldestReplaceableTab(
+            new long[]{100, 50, 10, 200}, new boolean[]{false, false, true, false}, 3), 1);
+        eq("lru skips current", BrowserLogic.oldestReplaceableTab(
+            new long[]{10, 50, 200}, new boolean[]{false, false, false}, 0), 1);
+        eq("lru all private", BrowserLogic.oldestReplaceableTab(
+            new long[]{100, 50, 200}, new boolean[]{true, true, false}, 2), 1);
+        eq("lru none", BrowserLogic.oldestReplaceableTab(
+            new long[]{100}, new boolean[]{false}, 0), -1);
+        // extension-lite validation (v0.2.0)
+        eq("pattern ok", BrowserLogic.validateMatchPattern("*://*.example.com/*"), null);
+        eq("pattern all_urls", BrowserLogic.validateMatchPattern("<all_urls>"), null);
+        eq("pattern no scheme bad", BrowserLogic.validateMatchPattern("example.com/*") != null, true);
+        eq("pattern bad scheme", BrowserLogic.validateMatchPattern("ftp://example.com/*") != null, true);
+        eq("pattern port bad", BrowserLogic.validateMatchPattern("https://example.com:8443/*") != null, true);
+        eq("zip ok", BrowserLogic.validateExtensionZip(true, true, true, 1, 1, 0, null), null);
+        eq("zip no manifest", BrowserLogic.validateExtensionZip(false, false, false, 0, 0, 0, null) != null, true);
+        eq("zip bad json", BrowserLogic.validateExtensionZip(true, false, false, 0, 0, 0, null) != null, true);
+        eq("zip no content scripts", BrowserLogic.validateExtensionZip(true, true, false, 0, 0, 0, null) != null, true);
+        eq("zip no matches", BrowserLogic.validateExtensionZip(true, true, true, 0, 1, 0, null) != null, true);
+        eq("zip missing files", BrowserLogic.validateExtensionZip(true, true, true, 1, 0, 2, null) != null, true);
+        eq("zip bad pattern passthrough",
+            BrowserLogic.validateExtensionZip(true, true, true, 1, 1, 0, "bad pattern"), "bad pattern");
+        eq("userscript ok", BrowserLogic.validateUserscript("// ==UserScript==\nconsole.log(1)"), null);
+        eq("userscript empty", BrowserLogic.validateUserscript("  ") != null, true);
+        eq("userscript json", BrowserLogic.validateUserscript("{\"name\":\"x\"}") != null, true);
+        // find / zoom (v0.2.0)
+        eq("find label", BrowserLogic.findCountLabel(0, 4), "1/4");
+        eq("find label none", BrowserLogic.findCountLabel(0, 0), "0/0");
+        eq("find label clamp", BrowserLogic.findCountLabel(9, 4), "4/4");
+        eq("zoom clamp low", BrowserLogic.clampTextZoom(50), 85);
+        eq("zoom clamp high", BrowserLogic.clampTextZoom(300), 150);
+        eq("zoom in range", BrowserLogic.clampTextZoom(125), 125);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

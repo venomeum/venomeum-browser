@@ -11,12 +11,15 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -39,6 +42,8 @@ import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -60,7 +65,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.1.0 — original clean-room WebView browser.
+ * Venomeum Browser v0.2.0 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -78,10 +83,14 @@ public class MainActivity extends Activity {
     static final int SURFACE = Color.parseColor("#161616");
     static final int INK = Color.parseColor("#F5F5F5");
     static final int MUTED = Color.parseColor("#8E8E8E");
+    static final int BORDER = Color.parseColor("#262626");   // v0.2.0 OLED 1px borders
+    static final int DIVIDER = Color.parseColor("#242424");  // chrome/WebView divider
+    static final int HANDLE = Color.parseColor("#3A3A3A");
 
     static class Tab {
         WebView wv; boolean incognito; boolean home = true;
         int blocked; String title = "Home"; String url = "about:home";
+        long lastUsed = System.currentTimeMillis();
     }
 
     final List<Tab> tabs = new ArrayList<>();
@@ -92,7 +101,10 @@ public class MainActivity extends Activity {
     FrameLayout container;
     LinearLayout homeView;
     EditText address;
-    Button tabsBtn, refreshBtn;
+    Button tabsBtn, refreshBtn, siteBtn, privateBadge;
+    String pendingUrl; boolean pendingIncognito; // tab-limit pending link buffer
+    // Private-tab per-site overrides: session-only, never persisted.
+    final Map<String, Boolean> privateSite = new HashMap<>();
     ProgressBar progress;
     String defaultMobileUA = "";
 
@@ -104,7 +116,7 @@ public class MainActivity extends Activity {
         buildUi();
         Intent in = getIntent();
         if (in != null && Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null) {
-            newTab(false, in.getData().toString());
+            newTab(false, in.getData().toString(), true);
         } else {
             restoreSession();
         }
@@ -115,7 +127,7 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent in) {
         super.onNewIntent(in);
         if (in != null && Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null)
-            newTab(false, in.getData().toString());
+            newTab(false, in.getData().toString(), true);
     }
 
     @Override protected void onPause() { super.onPause(); saveSession(); }
@@ -132,9 +144,24 @@ public class MainActivity extends Activity {
     String engine() { return prefs.getString("engine", "duckduckgo"); }
 
     // ---------- UI ----------
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    GradientDrawable box(int fill, int stroke, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill); g.setCornerRadius(dp(radiusDp));
+        g.setStroke(Math.max(1, dp(1) / 2), stroke);
+        return g;
+    }
+    View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(DIVIDER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2)));
+        return v;
+    }
     Button btn(String label) {
         Button b = new Button(this);
-        b.setText(label); b.setTextColor(INK); b.setBackgroundColor(SURFACE);
+        b.setText(label); b.setTextColor(INK);
+        b.setBackground(box(SURFACE, BORDER, 8));
         b.setAllCaps(false); b.setMinWidth(0); b.setPadding(18, 8, 18, 8);
         return b;
     }
@@ -166,13 +193,18 @@ public class MainActivity extends Activity {
         address = new EditText(this);
         address.setHint("Search or type URL");
         address.setHintTextColor(MUTED); address.setTextColor(INK);
-        address.setBackgroundColor(BG2); address.setSingleLine(true);
+        address.setBackground(box(BG2, BORDER, 8)); address.setSingleLine(true);
         address.setImeOptions(EditorInfo.IME_ACTION_GO);
         address.setLayoutParams(new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         tabsBtn = btn("1");
         Button menu = btn("☰");
+        siteBtn = btn("◉"); // per-site control sheet trigger (v0.2.0)
+        siteBtn.setContentDescription("Site controls");
+        privateBadge = btn("PRIVATE");
+        privateBadge.setTextSize(10); privateBadge.setVisibility(View.GONE);
         toolbar.addView(back); toolbar.addView(fwd); toolbar.addView(home);
+        toolbar.addView(siteBtn); toolbar.addView(privateBadge);
         toolbar.addView(address); toolbar.addView(refreshBtn);
         toolbar.addView(tabsBtn); toolbar.addView(menu);
 
@@ -183,6 +215,8 @@ public class MainActivity extends Activity {
             Tab t = cur(); if (t == null || t.home) return;
             if (progress.getVisibility() == View.VISIBLE) t.wv.stopLoading(); else t.wv.reload();
         });
+        siteBtn.setOnClickListener(v -> perSiteSheet());
+        privateBadge.setOnClickListener(v -> perSiteSheet());
         tabsBtn.setOnClickListener(v -> tabsDialog());
         menu.setOnClickListener(v -> menuDialog());
         address.setOnEditorActionListener((v, action, ev) -> {
@@ -193,8 +227,9 @@ public class MainActivity extends Activity {
         address.setOnFocusChangeListener((v, focus) -> { if (focus) address.selectAll(); });
 
         boolean top = prefs.getBoolean("toolbar_top", false);
-        if (top) { root.addView(toolbar); root.addView(progress); root.addView(container); }
-        else { root.addView(container); root.addView(progress); root.addView(toolbar); }
+        // 1px divider keeps chrome distinct from bright web pages (v0.2.0)
+        if (top) { root.addView(toolbar); root.addView(divider()); root.addView(progress); root.addView(container); }
+        else { root.addView(container); root.addView(progress); root.addView(divider()); root.addView(toolbar); }
         setContentView(root);
     }
 
@@ -332,7 +367,7 @@ public class MainActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 String url = req.getUrl().toString();
                 String origin = BrowserLogic.originOf(tab.url);
-                boolean adblock = prefs.getBoolean("site_adblock_" + origin,
+                boolean adblock = siteBool(tab, "adblock", origin,
                     prefs.getBoolean("adblock_default", true));
                 if (adblock && BrowserLogic.isBlockedHost(BrowserLogic.hostOf(url), blocklist)) {
                     tab.blocked++;
@@ -359,22 +394,59 @@ public class MainActivity extends Activity {
             }
             @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError e) {
                 h.cancel(); // never proceed silently
+                String host = BrowserLogic.hostOf(e.getUrl());
                 new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Blocked: certificate error")
-                    .setMessage("The site's TLS certificate could not be verified, so the page was not loaded.\n\n" + e.getUrl())
-                    .setPositiveButton("OK", null).show();
+                    .setTitle("Connection blocked — certificate problem")
+                    .setMessage("Venomeum could not verify that " + (host.isEmpty() ? "this site" : host)
+                        + " is really who it claims to be (its TLS certificate failed checking), "
+                        + "so the page was not loaded. This can happen on a misconfigured site, "
+                        + "or if someone is intercepting the connection. Nothing was sent to the site.\n\n"
+                        + e.getUrl() + "\n\nGo back, or check the address and try again later.")
+                    .setPositiveButton("Go back safely", null).show();
             }
         });
         wv.setDownloadListener((url, ua, cd, mime, len) -> startDownload(url, ua, cd, mime));
         return wv;
     }
 
+    // Per-site setting resolution: private overrides are session-only (memory),
+    // normal overrides persist per origin; both win over the global default.
+    Boolean siteOverride(Tab tab, String kind, String origin) {
+        if (origin == null || origin.isEmpty()) return null;
+        if (tab != null && tab.incognito) return privateSite.get(kind + "_" + origin);
+        String key = "site_" + kind + "_" + origin;
+        return prefs.contains(key) ? prefs.getBoolean(key, false) : null;
+    }
+    boolean siteBool(Tab tab, String kind, String origin, boolean globalDefault) {
+        return BrowserLogic.resolveSiteSetting(siteOverride(tab, kind, origin), globalDefault);
+    }
+    void setSiteBool(Tab tab, String kind, String origin, boolean value) {
+        if (tab.incognito) privateSite.put(kind + "_" + origin, value);
+        else prefs.edit().putBoolean("site_" + kind + "_" + origin, value).apply();
+    }
+    boolean hasSiteOverride(Tab tab, String origin) {
+        return siteOverride(tab, "js", origin) != null
+            || siteOverride(tab, "desktop", origin) != null
+            || siteOverride(tab, "adblock", origin) != null;
+    }
+    void resetSite(Tab tab, String origin) {
+        if (tab.incognito) {
+            privateSite.remove("js_" + origin);
+            privateSite.remove("desktop_" + origin);
+            privateSite.remove("adblock_" + origin);
+        } else {
+            prefs.edit().remove("site_js_" + origin)
+                .remove("site_desktop_" + origin)
+                .remove("site_adblock_" + origin).apply();
+        }
+    }
+
     void applySiteSettings(Tab tab, String url) {
         String origin = BrowserLogic.originOf(url);
         WebSettings s = tab.wv.getSettings();
-        s.setJavaScriptEnabled(prefs.getBoolean("site_js_" + origin,
+        s.setJavaScriptEnabled(siteBool(tab, "js", origin,
             prefs.getBoolean("js_default", true)));
-        boolean desktop = prefs.getBoolean("site_desktop_" + origin,
+        boolean desktop = siteBool(tab, "desktop", origin,
             prefs.getBoolean("desktop_default", false));
         s.setUserAgentString(desktop ? DESKTOP_UA : defaultMobileUA);
         s.setTextZoom(prefs.getInt("text_zoom", 100));
@@ -389,8 +461,10 @@ public class MainActivity extends Activity {
             + "document.documentElement.appendChild(st);})();", null);
     }
 
-    void newTab(boolean incognito, String url) {
-        if (tabs.size() >= MAX_TABS) { toast("Tab limit (" + MAX_TABS + ") reached"); return; }
+    void newTab(boolean incognito, String url) { newTab(incognito, url, false); }
+
+    void newTab(boolean incognito, String url, boolean external) {
+        if (tabs.size() >= MAX_TABS) { tabLimitPrompt(incognito, url, external); return; }
         Tab t = new Tab(); t.incognito = incognito;
         t.wv = makeWebView(t);
         tabs.add(t);
@@ -423,7 +497,12 @@ public class MainActivity extends Activity {
             tabs.get(i).wv.setVisibility(i == current && !tabs.get(i).home ? View.VISIBLE : View.GONE);
         homeView.setVisibility(cur().home ? View.VISIBLE : View.GONE);
         address.setText(cur().home ? "" : cur().url);
-        tabsBtn.setText(String.valueOf(tabs.size()));
+        cur().lastUsed = System.currentTimeMillis();
+        tabsBtn.setText((cur().incognito ? "◐ " : "") + tabs.size());
+        privateBadge.setVisibility(cur().incognito ? View.VISIBLE : View.GONE);
+        siteBtn.setText(cur().incognito ? "◐"
+            : cur().url.startsWith("https://") ? "◉"
+            : cur().url.startsWith("http://") ? "⚠" : "◎");
     }
 
     void closeTab(int idx) {
@@ -438,6 +517,12 @@ public class MainActivity extends Activity {
         if (tabs.isEmpty()) { newTab(false, "about:home"); return; }
         showTab(Math.min(idx, tabs.size() - 1));
         saveSession();
+        if (pendingUrl != null && tabs.size() < MAX_TABS) {
+            String url = pendingUrl; boolean inc = pendingIncognito;
+            pendingUrl = null;
+            toast("Opening pending link");
+            newTab(inc, url);
+        }
     }
 
     void saveSession() {
@@ -462,9 +547,20 @@ public class MainActivity extends Activity {
     }
 
     void confirmExternal(String url) {
+        String scheme = BrowserLogic.schemeOf(url);
+        String host = BrowserLogic.hostOf(url);
+        boolean walletish = scheme.contains("wallet") || scheme.contains("venomeum")
+            || scheme.equals("ethereum") || scheme.equals("wc") || url.toLowerCase().contains("sign");
+        String msg = "This page wants to leave Venomeum Browser and open another app.\n\n"
+            + "Scheme: " + (scheme.isEmpty() ? "(none)" : scheme + "://")
+            + (host.isEmpty() ? "" : "\nTarget: " + host)
+            + "\nLink: " + url
+            + (walletish ? "\n\nWallet boundary: no keys live in this browser and it never signs. "
+                + "Signing, if any, happens in Venomeum Wallet — check what it asks you to approve there."
+                : "\n\nOnly continue if you expected this handoff.");
         new AlertDialog.Builder(this)
             .setTitle("Open in another app?")
-            .setMessage(url)
+            .setMessage(msg)
             .setPositiveButton("Open", (d, w) -> {
                 try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
                 catch (Exception e) { toast("No app can open this link"); }
@@ -517,23 +613,109 @@ public class MainActivity extends Activity {
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     // ---------- dialogs ----------
-    void tabsDialog() {
-        String[] items = new String[tabs.size() + 2];
-        for (int i = 0; i < tabs.size(); i++) {
-            Tab t = tabs.get(i);
-            items[i] = (i == current ? "● " : "○ ") + (t.incognito ? "[Private] " : "")
-                + t.title + "\n" + t.url;
+    void tabLimitPrompt(boolean incognito, String url, boolean external) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackground(box(SURFACE2, Color.parseColor("#2E2E2E"), 12));
+        col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView title = tv("Tab limit reached (" + MAX_TABS + "/" + MAX_TABS + ")", 16, INK);
+        title.setPadding(0, 0, 0, dp(6)); col.addView(title);
+        TextView body = tv("Venomeum keeps up to " + MAX_TABS + " open tabs to stay fast and "
+            + "lightweight (" + MAX_TABS + " total across normal and private tabs). "
+            + "Choose how to open this page:", 13, MUTED);
+        body.setPadding(0, 0, 0, dp(10)); col.addView(body);
+        if (url != null && !url.equals("about:home")) {
+            TextView preview = tv(url, 12, INK);
+            preview.setSingleLine(true); preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            preview.setBackground(box(SURFACE, BORDER, 8));
+            preview.setPadding(dp(8), dp(8), dp(8), dp(8));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.setMargins(0, 0, 0, dp(10)); preview.setLayoutParams(plp);
+            col.addView(preview);
         }
-        items[tabs.size()] = "+ New tab";
-        items[tabs.size() + 1] = "+ New private tab";
-        new AlertDialog.Builder(this).setTitle("Tabs (" + tabs.size() + "/" + MAX_TABS + ") — long-press a tab in list to close via menu")
-            .setItems(items, (d, w) -> {
-                if (w == tabs.size()) newTab(false, "about:home");
-                else if (w == tabs.size() + 1) newTab(true, "about:home");
-                else showTab(w);
-            })
-            .setNeutralButton("Close current", (d, w) -> closeTab(current))
-            .setNegativeButton("Cancel", null).show();
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(col).create();
+        Button replace = btn("Replace oldest tab");
+        replace.setBackground(box(INK, INK, 8)); replace.setTextColor(BG);
+        replace.setMinHeight(dp(44));
+        replace.setOnClickListener(v -> {
+            dlg.dismiss();
+            long[] used = new long[tabs.size()]; boolean[] inc = new boolean[tabs.size()];
+            for (int i = 0; i < tabs.size(); i++) { used[i] = tabs.get(i).lastUsed; inc[i] = tabs.get(i).incognito; }
+            int victim = BrowserLogic.oldestReplaceableTab(used, inc, current);
+            if (victim < 0) { toast("No replaceable tab"); return; }
+            Tab t = tabs.remove(victim);
+            container.removeView(t.wv); t.wv.destroy();
+            newTab(incognito, url == null ? "about:home" : url);
+        });
+        Button manage = btn("Manage open tabs");
+        manage.setMinHeight(dp(44));
+        manage.setOnClickListener(v -> {
+            pendingUrl = url == null ? "about:home" : url; pendingIncognito = incognito;
+            dlg.dismiss(); tabsDialog();
+        });
+        Button cancel = btn(external ? "Dismiss link" : "Cancel");
+        cancel.setMinHeight(dp(44));
+        cancel.setOnClickListener(v -> dlg.dismiss());
+        for (Button b : new Button[]{replace, manage, cancel}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(4), 0, dp(4)); b.setLayoutParams(lp); col.addView(b);
+        }
+        dlg.show();
+    }
+
+    void tabsDialog() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(12), dp(12), dp(12), dp(12));
+        TextView head = tv("Tabs (" + tabs.size() + "/" + MAX_TABS + " total, normal + private)", 15, INK);
+        head.setPadding(0, 0, 0, dp(8)); col.addView(head);
+        if (pendingUrl != null) {
+            TextView pend = tv("Pending link opens when a tab closes:\n" + pendingUrl, 12, MUTED);
+            pend.setBackground(box(SURFACE, BORDER, 8)); col.addView(pend);
+        }
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] holder = new AlertDialog[1];
+        for (int i = 0; i < tabs.size(); i++) {
+            final int idx = i; Tab t = tabs.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            GradientDrawable bg = box(i == current ? SURFACE : SURFACE2,
+                t.incognito ? Color.parseColor("#4A4A4A") : BORDER, 8);
+            if (t.incognito) bg.setStroke(Math.max(1, dp(1) / 2),
+                Color.parseColor("#4A4A4A"), dp(6), dp(4)); // dashed = private
+            row.setBackground(bg);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(0, dp(4), 0, dp(4)); row.setLayoutParams(rlp);
+            TextView label = tv((i == current ? "● " : "○ ")
+                + (t.incognito ? "◐ PRIVATE · " : "") + t.title + "\n" + t.url, 13, INK);
+            label.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            label.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); showTab(idx); });
+            Button close = btn("✕");
+            close.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                closeTab(idx);
+            });
+            row.addView(label); row.addView(close);
+            list.addView(row);
+        }
+        scroll.addView(list); col.addView(scroll);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button nt = btn("+ New tab"), np = btn("+ Private"), done = btn("Done");
+        nt.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); newTab(false, "about:home"); });
+        np.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); newTab(true, "about:home"); });
+        done.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); });
+        actions.addView(nt); actions.addView(np); actions.addView(done);
+        col.addView(actions);
+        holder[0] = new AlertDialog.Builder(this).setView(col).create();
+        holder[0].show();
     }
 
     void menuDialog() {
@@ -559,7 +741,7 @@ public class MainActivity extends Activity {
                     case 5: listDialog("Bookmarks", "bookmarks"); break;
                     case 6: listDialog("History", "history"); break;
                     case 7: listDialog("Downloads", "downloads"); break;
-                    case 8: perSiteDialog(); break;
+                    case 8: perSiteSheet(); break;
                     case 9: extensionsDialog(); break;
                     case 10: findDialog(); break;
                     case 11: sharePage(); break;
@@ -613,31 +795,144 @@ public class MainActivity extends Activity {
             .setNegativeButton("Close", null).show();
     }
 
-    void perSiteDialog() {
+    // Per-site control bottom sheet (v0.2.0 P0)
+    void perSiteSheet() {
         Tab t = cur();
-        if (t == null || t.home) { toast("Open a site first"); return; }
-        String origin = BrowserLogic.originOf(t.url);
-        boolean js = prefs.getBoolean("site_js_" + origin, prefs.getBoolean("js_default", true));
-        boolean desk = prefs.getBoolean("site_desktop_" + origin, prefs.getBoolean("desktop_default", false));
-        boolean ad = prefs.getBoolean("site_adblock_" + origin, prefs.getBoolean("adblock_default", true));
-        String[] items = {
-            "JavaScript: " + (js ? "ON" : "OFF"),
-            "Desktop UA: " + (desk ? "ON" : "OFF"),
-            "Ad/tracker blocking: " + (ad ? "ON" : "OFF") + " (blocked " + t.blocked + " here)",
-            "Reset site settings"
+        if (t == null) return;
+        boolean internal = t.home || BrowserLogic.isInternalUrl(t.url);
+        String origin = internal ? "" : BrowserLogic.originOf(t.url);
+        String host = internal ? "Venomeum home" : BrowserLogic.hostOf(t.url);
+        boolean[] initial = {
+            siteBool(t, "js", origin, prefs.getBoolean("js_default", true)),
+            siteBool(t, "desktop", origin, prefs.getBoolean("desktop_default", false)),
+            siteBool(t, "adblock", origin, prefs.getBoolean("adblock_default", true))};
+        boolean[] state = initial.clone();
+        boolean[] reloaded = {false};
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackground(box(SURFACE2, BORDER, 16));
+        col.setPadding(dp(16), dp(10), dp(16), dp(12));
+        View handle = new View(this);
+        handle.setBackground(box(HANDLE, HANDLE, 2));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(32), dp(4));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL; hlp.setMargins(0, 0, 0, dp(10));
+        handle.setLayoutParams(hlp); col.addView(handle);
+
+        LinearLayout headRow = new LinearLayout(this);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headCol = new LinearLayout(this);
+        headCol.setOrientation(LinearLayout.VERTICAL);
+        headCol.setLayoutParams(new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView domain = tv(host.isEmpty() ? t.url : host, 15, INK);
+        domain.setSingleLine(true); domain.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        domain.setPadding(0, 0, 0, 0);
+        TextView status = tv(BrowserLogic.siteStatusLabel(t.url, hasSiteOverride(t, origin)), 12, MUTED);
+        status.setPadding(0, dp(2), 0, 0);
+        headCol.addView(domain); headCol.addView(status);
+        headRow.addView(headCol);
+        if (t.incognito) {
+            TextView badge = tv("PRIVATE", 10, INK);
+            badge.setBackground(box(SURFACE, Color.parseColor("#4A4A4A"), 8));
+            badge.setPadding(dp(8), dp(4), dp(8), dp(4));
+            headRow.addView(badge);
+        }
+        col.addView(headRow);
+        col.addView(divider());
+
+        String[][] rows = {
+            {"JavaScript", "Allow scripts and interactive web apps"},
+            {"Desktop site", "Request desktop layout and User-Agent"},
+            {"Ad & tracker shield", "Block known ad and telemetry hosts (blocked " + t.blocked + " here)"}};
+        String[] kinds = {"js", "desktop", "adblock"};
+        Switch[] switches = new Switch[3];
+        Button reloadBtn = btn("Reload to apply");
+        reloadBtn.setBackground(box(INK, INK, 20)); reloadBtn.setTextColor(BG);
+        reloadBtn.setVisibility(View.GONE);
+        Button resetBtn = btn("Reset to defaults");
+        Runnable refreshFooter = () -> {
+            boolean dirty = state[0] != initial[0] || state[1] != initial[1] || state[2] != initial[2];
+            reloadBtn.setVisibility(dirty && !internal ? View.VISIBLE : View.GONE);
+            boolean custom = hasSiteOverride(t, origin);
+            resetBtn.setEnabled(custom && !internal);
+            resetBtn.setTextColor(custom && !internal ? INK : Color.parseColor("#4A4A4A"));
+            status.setText(BrowserLogic.siteStatusLabel(t.url, custom));
         };
-        new AlertDialog.Builder(this).setTitle("Per-site: " + origin)
-            .setItems(items, (d, w) -> {
-                SharedPreferences.Editor e = prefs.edit();
-                if (w == 0) e.putBoolean("site_js_" + origin, !js);
-                else if (w == 1) e.putBoolean("site_desktop_" + origin, !desk);
-                else if (w == 2) e.putBoolean("site_adblock_" + origin, !ad);
-                else {
-                    e.remove("site_js_" + origin); e.remove("site_desktop_" + origin);
-                    e.remove("site_adblock_" + origin);
-                }
-                e.apply(); applySiteSettings(t, t.url); t.wv.reload();
-            }).show();
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(48));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView rt = tv(rows[i][0], 14, INK); rt.setPadding(0, 0, 0, 0);
+            TextView rs = tv(rows[i][1], 12, MUTED); rs.setPadding(0, dp(2), 0, 0);
+            texts.addView(rt); texts.addView(rs);
+            Switch sw = new Switch(this);
+            sw.setChecked(state[i]);
+            sw.setEnabled(!internal);
+            sw.setOnCheckedChangeListener((v, checked) -> {
+                state[idx] = checked;
+                if (!internal) setSiteBool(t, kinds[idx], origin, checked);
+                refreshFooter.run();
+            });
+            switches[i] = sw;
+            row.addView(texts); row.addView(sw);
+            if (internal) row.setAlpha(0.4f);
+            col.addView(row);
+        }
+        col.addView(divider());
+        if (t.incognito) {
+            TextView note = tv("Changes in private tabs apply to this session only.", 11, MUTED);
+            note.setPadding(0, dp(8), 0, 0); col.addView(note);
+        }
+        if (!internal && t.url.startsWith("http://")) {
+            TextView warn = tv("HTTP is unencrypted, and insecure mixed content on secure pages is blocked.", 11, MUTED);
+            warn.setPadding(0, dp(8), 0, 0); col.addView(warn);
+        }
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(0, dp(12), 0, 0);
+        resetBtn.setOnClickListener(v -> {
+            resetSite(t, origin);
+            state[0] = prefs.getBoolean("js_default", true);
+            state[1] = prefs.getBoolean("desktop_default", false);
+            state[2] = prefs.getBoolean("adblock_default", true);
+            for (int i = 0; i < 3; i++) switches[i].setChecked(state[i]);
+            refreshFooter.run();
+        });
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+        footer.addView(resetBtn); footer.addView(spacer); footer.addView(reloadBtn);
+        col.addView(footer);
+        refreshFooter.run();
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(col).create();
+        reloadBtn.setOnClickListener(v -> {
+            reloaded[0] = true;
+            if (!t.home) { applySiteSettings(t, t.url); t.wv.reload(); }
+            dlg.dismiss();
+        });
+        dlg.setOnDismissListener(d -> {
+            boolean dirty = state[0] != initial[0] || state[1] != initial[1] || state[2] != initial[2];
+            if (dirty && !reloaded[0] && !t.home && !internal) {
+                applySiteSettings(t, t.url); t.wv.reload(); // auto-reload on dismiss
+            }
+            showTab(current);
+        });
+        dlg.show();
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     void settingsDialog() {
@@ -690,13 +985,36 @@ public class MainActivity extends Activity {
     }
 
     void zoomDialog() {
-        String[] items = {"85%", "100%", "115%", "130%", "150%"};
-        int[] vals = {85, 100, 115, 130, 150};
-        new AlertDialog.Builder(this).setTitle("Text zoom")
-            .setItems(items, (d, w) -> {
-                prefs.edit().putInt("text_zoom", vals[w]).apply();
-                for (Tab t : tabs) t.wv.getSettings().setTextZoom(vals[w]);
-            }).show();
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView label = tv("Text zoom: " + prefs.getInt("text_zoom", 100) + "%", 15, INK);
+        label.setPadding(0, 0, 0, dp(8)); col.addView(label);
+        SeekBar seek = new SeekBar(this);
+        seek.setMin(85); seek.setMax(150);
+        seek.setProgress(BrowserLogic.clampTextZoom(prefs.getInt("text_zoom", 100)));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar sb, int v, boolean user) {
+                label.setText("Text zoom: " + v + "%");
+            }
+            public void onStartTrackingTouch(SeekBar sb) {}
+            public void onStopTrackingTouch(SeekBar sb) {
+                int v = BrowserLogic.clampTextZoom(sb.getProgress());
+                prefs.edit().putInt("text_zoom", v).apply();
+                for (Tab t : tabs) t.wv.getSettings().setTextZoom(v);
+            }
+        });
+        col.addView(seek);
+        Button reset = btn("Reset to 100%");
+        reset.setOnClickListener(v -> {
+            seek.setProgress(100);
+            prefs.edit().putInt("text_zoom", 100).apply();
+            for (Tab t : tabs) t.wv.getSettings().setTextZoom(100);
+            label.setText("Text zoom: 100%");
+        });
+        col.addView(reset);
+        new AlertDialog.Builder(this).setTitle("Text zoom").setView(col)
+            .setPositiveButton("Done", null).show();
     }
 
     void clearData() {
@@ -711,11 +1029,43 @@ public class MainActivity extends Activity {
     void findDialog() {
         Tab t = cur();
         if (t == null || t.home) { toast("Open a page first"); return; }
-        EditText input = new EditText(this); input.setTextColor(INK);
-        new AlertDialog.Builder(this).setTitle("Find in page").setView(input)
-            .setPositiveButton("Find", (d, w) -> t.wv.findAllAsync(input.getText().toString()))
-            .setNeutralButton("Next", (d, w) -> t.wv.findNext(true))
-            .setNegativeButton("Close", (d, w) -> t.wv.clearMatches()).show();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(box(SURFACE2, BORDER, 8));
+        row.setPadding(dp(8), dp(6), dp(8), dp(6));
+        EditText input = new EditText(this);
+        input.setHint("Find in page"); input.setHintTextColor(MUTED);
+        input.setTextColor(INK); input.setSingleLine(true);
+        input.setBackground(box(BG2, BORDER, 8));
+        input.setLayoutParams(new LinearLayout.LayoutParams(0,
+            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView count = tv("0/0", 13, MUTED);
+        Button prev = btn("▲"), next = btn("▼"), clear = btn("✕");
+        row.addView(input); row.addView(count);
+        row.addView(prev); row.addView(next); row.addView(clear);
+        t.wv.setFindListener((active, total, done) ->
+            count.setText(BrowserLogic.findCountLabel(active, total)));
+        input.setOnEditorActionListener((v, a, e) -> {
+            t.wv.findAllAsync(input.getText().toString()); return true;
+        });
+        prev.setOnClickListener(v -> t.wv.findNext(false));
+        next.setOnClickListener(v -> {
+            if (count.getText().toString().equals("0/0"))
+                t.wv.findAllAsync(input.getText().toString());
+            else t.wv.findNext(true);
+        });
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(row).create();
+        clear.setOnClickListener(v -> { t.wv.clearMatches(); count.setText("0/0"); dlg.dismiss(); });
+        dlg.setOnDismissListener(d -> t.wv.setFindListener(null));
+        dlg.show();
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.BOTTOM);
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+        input.requestFocus();
     }
 
     void sharePage() {
@@ -735,26 +1085,26 @@ public class MainActivity extends Activity {
     }
 
     void qrScan() {
-        // No bundled decoder in v0.1.0: delegate to an installed scanner app.
+        // No bundled decoder: delegate to an installed scanner app.
         Intent i = new Intent("com.google.zxing.client.android.SCAN");
         i.putExtra("SCAN_MODE", "QR_CODE_MODE");
         try { startActivityForResult(i, REQ_QR); }
         catch (Exception e) {
             new AlertDialog.Builder(this).setTitle("QR scanner")
-                .setMessage("No QR scanner app found. Venomeum Browser v0.1.0 scans via an installed scanner intent (no bundled decoder yet). Install any ZXing-compatible scanner, or paste the link in the address bar.")
+                .setMessage("No QR scanner app found. Venomeum Browser scans via an installed scanner intent (no bundled decoder yet). Install any ZXing-compatible scanner, or paste the link in the address bar.")
                 .setPositiveButton("OK", null).show();
         }
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.1.0")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.2.0")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
                 + "Not a Via fork, not Chromium; no Via/Kiwi code or assets copied.\n\n"
                 + "Theme: Venomeum Wallet selective monochrome halftone.\n\n"
                 + "Credits:\nmuse.ai — main builder\ngemini.google.com — UI/UX\nclaude.ai — auditor\n\n"
-                + "No keys are held in this browser. Use Venomeum Wallet for signing.\n"
+                + "Wallet boundary: no keys are held in this browser and it never signs. Signing happens in Venomeum Wallet — check approvals there.\n"
                 + "https://github.com/venomeum/venomeum-wallet")
             .setPositiveButton("OK", null).show();
     }
@@ -762,20 +1112,50 @@ public class MainActivity extends Activity {
     // ---------- extension-lite (Kiwi model, documented subset) ----------
     void extensionsDialog() {
         JSONArray exts = loadArray("extensions");
-        List<String> labels = new ArrayList<>();
-        labels.add("＋ Install from file (.user.js or .zip)");
-        labels.add("ℹ Extension-lite limits");
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(12), dp(12), dp(12), dp(12));
+        TextView head = tv("Extensions (extension-lite)", 16, INK);
+        head.setPadding(0, 0, 0, dp(6)); col.addView(head);
+        TextView cap = tv("Supports userscripts (.user.js) and content-script .zip bundles. "
+            + "Background pages and chrome.* APIs are unsupported. No Chrome Web Store.", 12, MUTED);
+        cap.setBackground(box(SURFACE, BORDER, 8));
+        cap.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(0, 0, 0, dp(10)); cap.setLayoutParams(clp);
+        col.addView(cap);
+        AlertDialog[] holder = new AlertDialog[1];
+        Button install = btn("＋ Install from file (.user.js or .zip)");
+        install.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); pickExtensionFile(); });
+        col.addView(install);
+        Button limits = btn("ℹ Extension-lite limits");
+        limits.setOnClickListener(v -> extensionLimitsDialog());
+        col.addView(limits);
+        if (exts.length() == 0) {
+            TextView empty = tv("No extensions installed yet.\n\n✌ VENOMEUM", 13, MUTED);
+            empty.setGravity(Gravity.CENTER); col.addView(empty);
+        }
         for (int i = 0; i < exts.length(); i++) {
             JSONObject o = exts.optJSONObject(i);
-            if (o != null) labels.add((o.optBoolean("enabled", true) ? "● " : "○ ")
-                + o.optString("name", "Extension") + " (" + o.optString("type") + ")");
+            if (o == null) continue;
+            final int idx = i;
+            JSONArray m = o.optJSONArray("matches");
+            StringBuilder patterns = new StringBuilder();
+            if (m != null) for (int k = 0; k < m.length(); k++)
+                patterns.append(k == 0 ? "" : ", ").append(m.optString(k));
+            Button b = btn((o.optBoolean("enabled", true) ? "● " : "○ ")
+                + o.optString("name", "Extension") + " (" + o.optString("type") + ")"
+                + "\n" + patterns);
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); extensionItemDialog(idx); });
+            col.addView(b);
         }
-        new AlertDialog.Builder(this).setTitle("Extensions (extension-lite)")
-            .setItems(labels.toArray(new String[0]), (d, w) -> {
-                if (w == 0) pickExtensionFile();
-                else if (w == 1) extensionLimitsDialog();
-                else extensionItemDialog(w - 2);
-            }).show();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(col);
+        holder[0] = new AlertDialog.Builder(this).setView(scroll)
+            .setNegativeButton("Close", null).create();
+        holder[0].show();
     }
 
     void extensionLimitsDialog() {
@@ -830,10 +1210,23 @@ public class MainActivity extends Activity {
         if (req == REQ_FILE && data.getData() != null) {
             try (InputStream is = getContentResolver().openInputStream(data.getData())) {
                 byte[] bytes = readAll(is);
-                if (bytes.length > 5_000_000) { toast("File too large (5MB limit)"); return; }
+                if (bytes.length > 5_000_000) {
+                    installError("File is larger than the 5 MB extension-lite limit.");
+                    return;
+                }
                 installExtension(bytes);
-            } catch (Exception e) { toast("Install failed: " + e.getMessage()); }
+            } catch (Exception e) {
+                installError("The file could not be read as a userscript or extension zip ("
+                    + e.getMessage() + ").");
+            }
         }
+    }
+
+    void installError(String reason) {
+        new AlertDialog.Builder(this).setTitle("Could not install extension")
+            .setMessage(reason + "\n\nExtension-lite supports userscripts (.user.js) and "
+                + "content-script .zip bundles only — no Web Store, background pages, or chrome.* APIs.")
+            .setPositiveButton("OK", null).show();
     }
 
     void installExtension(byte[] bytes) throws Exception {
@@ -857,9 +1250,18 @@ public class MainActivity extends Activity {
                     break;
                 }
             }
-            if (manifestText == null) { toast("No manifest.json in zip"); return; }
-            JSONObject manifest = new JSONObject(manifestText);
+            if (manifestText == null) {
+                installError(BrowserLogic.validateExtensionZip(false, false, false, 0, 0, 0, null));
+                return;
+            }
+            JSONObject manifest;
+            try { manifest = new JSONObject(manifestText); }
+            catch (Exception e) {
+                installError(BrowserLogic.validateExtensionZip(true, false, false, 0, 0, 0, null));
+                return;
+            }
             JSONArray matches = new JSONArray(), jsAll = new JSONArray(), cssAll = new JSONArray();
+            int[] missing = {0};
             JSONArray scripts = manifest.optJSONArray("content_scripts");
             if (scripts != null) {
                 for (int i = 0; i < scripts.length(); i++) {
@@ -870,21 +1272,31 @@ public class MainActivity extends Activity {
                     JSONArray js = cs.optJSONArray("js");
                     if (js != null) for (int j = 0; j < js.length(); j++) {
                         String code = files.get(prefix + js.optString(j));
-                        if (code != null) jsAll.put(code);
+                        if (code != null) jsAll.put(code); else missing[0]++;
                     }
                     JSONArray css = cs.optJSONArray("css");
                     if (css != null) for (int j = 0; j < css.length(); j++) {
                         String code = files.get(prefix + css.optString(j));
-                        if (code != null) cssAll.put(code);
+                        if (code != null) cssAll.put(code); else missing[0]++;
                     }
                 }
             }
-            if (matches.length() == 0) { toast("No content_scripts matches found"); return; }
+            String badPattern = null;
+            for (int i = 0; i < matches.length(); i++) {
+                badPattern = BrowserLogic.validateMatchPattern(matches.optString(i));
+                if (badPattern != null) break;
+            }
+            String zipError = BrowserLogic.validateExtensionZip(true, true,
+                scripts != null && scripts.length() > 0, matches.length(),
+                jsAll.length() + cssAll.length(), missing[0], badPattern);
+            if (zipError != null) { installError(zipError); return; }
             ext.put("name", manifest.optString("name", "Extension"));
             ext.put("type", "zip content-scripts");
             ext.put("matches", matches); ext.put("js", jsAll); ext.put("css", cssAll);
         } else {
             String code = new String(bytes, StandardCharsets.UTF_8);
+            String scriptError = BrowserLogic.validateUserscript(code);
+            if (scriptError != null) { installError(scriptError); return; }
             String name = "Userscript";
             JSONArray matches = new JSONArray();
             for (String line : code.split("\n")) {
@@ -893,6 +1305,10 @@ public class MainActivity extends Activity {
                 else if (l.startsWith("// @match")) matches.put(l.substring(9).trim());
                 else if (l.startsWith("// @include")) matches.put(l.substring(11).trim());
                 if (l.contains("==/UserScript==")) break;
+            }
+            for (int i = 0; i < matches.length(); i++) {
+                String bad = BrowserLogic.validateMatchPattern(matches.optString(i));
+                if (bad != null) { installError(bad); return; }
             }
             if (matches.length() == 0) matches.put("*://*/*");
             JSONArray jsAll = new JSONArray(); jsAll.put(code);

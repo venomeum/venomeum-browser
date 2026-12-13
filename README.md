@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.1.0**, 137 KB APK.
+Lightweight, private Android browser — **v0.2.0**, 149 KB APK.
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.1.0
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.2.0
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,10 +35,19 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.1.0)
+## Features (v0.2.0)
 
-- Tabs: up to 12 WebView tabs, tab list, close/switch, session restore,
-  per-tab back/forward history.
+- Tabs: up to 12 WebView tabs (12 total across normal + private), tab
+  switcher with per-tab close, session restore, per-tab history. At the cap,
+  a recovery prompt offers Replace oldest tab / Manage open tabs (pending
+  link opens when a tab closes) / Cancel (Dismiss link for external intents).
+- Per-site control sheet (v0.2.0): tap the site icon in the address bar for
+  domain, HTTPS/custom-rules status, PRIVATE badge, and 48dp JavaScript /
+  Desktop site / Ad & tracker shield toggles with Reset to defaults, a
+  Reload-to-apply pill when changed, and auto-reload on dismiss. Private-tab
+  overrides are session-only and never persisted; internal pages disable the
+  toggles. Private tabs are visually separated (◐ indicator, PRIVATE badge,
+  dashed tab cards).
 - Address/search bar: bottom toolbar (Kiwi-style, top position optional in
   Settings), URL-vs-search detection, DuckDuckGo (default) / Google / Bing /
   Brave, refresh/stop, progress bar.
@@ -56,15 +65,22 @@ and empty states — never behind page content.
 - Private tabs: no history/bookmark/favorite saving, not restored in
   session; closing clears cookies/site data best-effort (WebView storage is
   app-global — documented limit).
-- Find in page, share, copy link, open externally (with confirm).
+- Compact find in page with live match count (1/N), prev/next, clear/close;
+  text zoom slider 85–150% with % readout and one-tap 100% reset; share,
+  copy link, open externally (confirm shows scheme/target; wallet boundary
+  copy — no keys/signing in the browser).
 - QR scan via installed ZXing-compatible scanner intent (no bundled decoder
-  in v0.1.0 — the app says so if none is installed).
+  — the app says so if none is installed).
 - Settings: search engine, homepage, JS default, adblock default, cookies,
   toolbar position, text zoom, clear browsing data.
 - Security: Safe Browsing on, mixed content blocked, file/content access
   off, **no JavaScript bridge exposed to web content** (extension injection
   via `evaluateJavascript` only), TLS certificate errors block the page with
-  a warning (never proceed silently), external-app schemes need confirm.
+  a plain-language explanation (never proceed silently), external-app
+  schemes need confirm showing scheme/target.
+- OLED chrome (v0.2.0): 1px `#262626` borders on controls/cards and a
+  `#242424` divider between browser chrome and WebView, so bright pages
+  never wash out the toolbar. Halftone motif stays on home/About/empty only.
 
 ## Extension-lite subset (Kiwi model)
 
@@ -76,7 +92,10 @@ Supported:
 - Match patterns subset: `*://*.domain/*` style, exact host, `<all_urls>`.
 - `GM_addStyle` and `GM_log` shims for userscripts.
 - Injection at page start (best effort) and page finish; enable/disable/
-  remove list; install only from a file you pick.
+  remove list with match patterns shown; install only from a file you pick.
+  The manager header states the subset up front, and failed installs explain
+  the specific reason (missing/invalid manifest, no content_scripts, no
+  matches, unsupported match pattern, missing files, wrong file type).
 
 **Not supported — no fake full-extension claims:** Chrome Web Store or any
 remote install, background pages/service workers, popup/options UI,
@@ -94,14 +113,14 @@ bash mobile/scripts/build-apk.sh
 # tests
 export JAVA_HOME=../venomeum-wallet/mobile/toolchain/jdk
 export PATH=$JAVA_HOME/bin:$PATH
-javac -d mobile/build/test-classes \
+javac -encoding UTF-8 -d mobile/build/test-classes \
   mobile/app/src/main/java/io/venomeum/browser/BrowserLogic.java \
   mobile/tests/BrowserLogicTest.java
 java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(25 checks).
+(61 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery, extension-lite validation, find/zoom).
 
 ## Credits
 
