@@ -794,4 +794,207 @@ public final class BrowserLogic {
             return "WebView provider not found — update Android System WebView / Chrome";
         return pkg + (version == null || version.isEmpty() ? "" : " " + version) + " · OK";
     }
+
+    // ---------- v0.4.5 Route A: Web Store import for extension-lite ----------
+    public static boolean isExtensionId(String id) {
+        return id != null && id.matches("[a-p]{32}");
+    }
+    /** Extract extension ID from a Chrome Web Store detail URL, else null. */
+    public static String webStoreExtensionId(String url) {
+        if (url == null) return null;
+        java.util.regex.Matcher m = Pattern.compile(
+            "(?i)^https://(chromewebstore\\.google\\.com/detail|chrome\\.google\\.com/webstore/detail)/([^?#]+)")
+            .matcher(url.trim());
+        if (!m.find()) return null;
+        String[] parts = m.group(2).split("/");
+        for (int i = parts.length - 1; i >= 0; i--)
+            if (isExtensionId(parts[i].toLowerCase())) return parts[i].toLowerCase();
+        return null;
+    }
+    /**
+     * CRX download via Google's update endpoint. HONEST: this is not a
+     * supported public API; store terms may restrict it (warned in UI/README).
+     */
+    public static String crxDownloadUrl(String id) {
+        if (!isExtensionId(id)) return null;
+        return "https://clients2.google.com/service/update2/crx?response=redirect"
+            + "&prodversion=126.0.0.0&acceptformat=crx2,crx3&x=id%3D" + id
+            + "%26installsource%3Dondemand%26uc";
+    }
+    /** Extension ID from a public key: SHA-256, first 16 bytes, nibbles a-p. */
+    public static String extensionIdFromPublicKey(byte[] pub) {
+        if (pub == null || pub.length == 0) return null;
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(pub);
+            StringBuilder sb = new StringBuilder(32);
+            for (int i = 0; i < 16; i++) {
+                sb.append((char) ('a' + ((h[i] >> 4) & 0xF)));
+                sb.append((char) ('a' + (h[i] & 0xF)));
+            }
+            return sb.toString();
+        } catch (Exception e) { return null; }
+    }
+    static long le32(byte[] b, int off) {
+        return (b[off] & 0xFFL) | ((b[off+1] & 0xFFL) << 8)
+            | ((b[off+2] & 0xFFL) << 16) | ((b[off+3] & 0xFFL) << 24);
+    }
+    /** Offset of the ZIP payload inside a CRX2/CRX3 file; -1 if not a CRX. */
+    public static int crxZipOffset(byte[] b) {
+        if (b == null || b.length < 16) return -1;
+        if (!(b[0]=='C' && b[1]=='r' && b[2]=='2' && b[3]=='4')) return -1;
+        long version = le32(b, 4);
+        if (version == 3) {
+            long headerLen = le32(b, 8);
+            long off = 12 + headerLen;
+            return (off > 12 && off < b.length) ? (int) off : -1;
+        }
+        if (version == 2) {
+            long off = 16 + le32(b, 8) + le32(b, 12);
+            return (off > 16 && off < b.length) ? (int) off : -1;
+        }
+        return -1;
+    }
+    // Minimal protobuf scan: collect length-delimited fields by number.
+    static java.util.List<byte[]> protoFields(byte[] b, int start, int end, int want) {
+        java.util.List<byte[]> out = new java.util.ArrayList<>();
+        int i = start;
+        while (i < end) {
+            long[] tag = readVarint(b, i, end); if (tag == null) break;
+            i = (int) tag[1];
+            int field = (int) (tag[0] >>> 3); int wire = (int) (tag[0] & 7);
+            if (wire == 2) {
+                long[] len = readVarint(b, i, end); if (len == null) break;
+                i = (int) len[1];
+                if (len[0] < 0 || i + len[0] > end) break;
+                if (field == want) out.add(java.util.Arrays.copyOfRange(b, i, i + (int) len[0]));
+                i += (int) len[0];
+            } else if (wire == 0) {
+                long[] v = readVarint(b, i, end); if (v == null) break;
+                i = (int) v[1];
+            } else if (wire == 5) i += 4;
+            else if (wire == 1) i += 8;
+            else break;
+        }
+        return out;
+    }
+    static long[] readVarint(byte[] b, int i, int end) {
+        long v = 0; int shift = 0;
+        while (i < end && shift < 64) {
+            int x = b[i++] & 0xFF;
+            v |= (long) (x & 0x7F) << shift;
+            if ((x & 0x80) == 0) return new long[]{v, i};
+            shift += 7;
+        }
+        return null;
+    }
+    /**
+     * Embedded extension ID from a CRX header: CRX3 signed_header_data
+     * (field 10000 -> SignedData.crx_id field 1, 16 bytes -> a-p), or a
+     * CRX3 proof public key (fields 2/3 -> field 1), or the CRX2 public
+     * key. Null when no ID can be derived. NOTE: this verifies the ID
+     * matches the header/key; full CRX3 signature-chain verification is
+     * not performed (stated honestly in UI/README).
+     */
+    public static String crxEmbeddedId(byte[] b) {
+        int zip = crxZipOffset(b);
+        if (zip < 0) return null;
+        long version = le32(b, 4);
+        if (version == 2) {
+            int pubLen = (int) le32(b, 8);
+            if (16 + pubLen > b.length) return null;
+            return extensionIdFromPublicKey(
+                java.util.Arrays.copyOfRange(b, 16, 16 + pubLen));
+        }
+        int headerEnd = zip;
+        for (byte[] signed : protoFields(b, 12, headerEnd, 10000)) {
+            for (byte[] idBytes : protoFields(signed, 0, signed.length, 1)) {
+                if (idBytes.length == 16) {
+                    StringBuilder sb = new StringBuilder(32);
+                    for (byte x : idBytes) {
+                        sb.append((char) ('a' + ((x >> 4) & 0xF)));
+                        sb.append((char) ('a' + (x & 0xF)));
+                    }
+                    return sb.toString();
+                }
+            }
+        }
+        for (int proofField : new int[]{2, 3}) {
+            for (byte[] proof : protoFields(b, 12, headerEnd, proofField)) {
+                for (byte[] pub : protoFields(proof, 0, proof.length, 1)) {
+                    String id = extensionIdFromPublicKey(pub);
+                    if (id != null) return id;
+                }
+            }
+        }
+        return null;
+    }
+    /** Null when CRX is well-formed and (if expected given) ID matches. */
+    public static String verifyCrx(byte[] b, String expectedId) {
+        if (crxZipOffset(b) < 0) return "Not a valid CRX2/CRX3 file.";
+        String embedded = crxEmbeddedId(b);
+        if (embedded == null) return "CRX header has no verifiable extension ID.";
+        if (expectedId != null && !embedded.equals(expectedId))
+            return "CRX ID mismatch: file is " + embedded + ", expected " + expectedId + ".";
+        return null;
+    }
+    public static final String[] UNSUPPORTED_PERMISSIONS = {
+        "webRequest","webRequestBlocking","declarativeNetRequest",
+        "declarativeNetRequestWithHostAccess","nativeMessaging","tabs",
+        "cookies","history","bookmarks","downloads","debugger","proxy",
+        "management","identity","browsingData","sessions","topSites",
+        "webNavigation","contextMenus","notifications","alarms","offscreen",
+        "sidePanel","tabCapture","desktopCapture","gcm","tts","wallpaper"};
+    /** Reject reasons from manifest JSON text (string scan, no JSON lib). */
+    public static java.util.List<String> manifestRejectReasons(String manifest) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (manifest == null) { out.add("manifest.json missing"); return out; }
+        String m = manifest.replaceAll("\\s+", " ");
+        if (Pattern.compile("\"background\"\\s*:").matcher(m).find())
+            out.add("background page/script (no background context in WebView)");
+        if (Pattern.compile("\"service_worker\"\\s*:").matcher(m).find())
+            out.add("MV3 service_worker background (unsupported)");
+        if (!Pattern.compile("\"content_scripts\"\\s*:").matcher(m).find())
+            out.add("no content_scripts (nothing extension-lite can run)");
+        for (String perm : UNSUPPORTED_PERMISSIONS)
+            if (m.contains("\"" + perm + "\""))
+                out.add("permission \"" + perm + "\" (chrome." + perm + " unsupported)");
+        return out;
+    }
+    /** Unsupported chrome.* APIs used by content-script code. */
+    public static java.util.List<String> unsupportedChromeApis(String code) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (code == null) return out;
+        java.util.regex.Matcher m = Pattern.compile(
+            "chrome\\.(tabs|webRequest|cookies|history|bookmarks|downloads|"
+            + "contextMenus|notifications|alarms|identity|management|proxy|"
+            + "debugger|nativeMessaging|declarativeNetRequest|browsingData|"
+            + "scripting|action|browserAction|pageAction|sidePanel|offscreen)\\b")
+            .matcher(code);
+        while (m.find()) {
+            String api = "chrome." + m.group(1);
+            if (!out.contains(api)) out.add(api);
+        }
+        if (Pattern.compile("chrome\\.runtime\\.(sendMessage|connect|onMessage|onConnect)\\b")
+                .matcher(code).find())
+            out.add("chrome.runtime messaging (no background page to talk to)");
+        if (Pattern.compile("chrome\\.storage\\.(managed|session)\\b").matcher(code).find())
+            out.add("chrome.storage.managed/session (only local/sync shimmed)");
+        return out;
+    }
+    /** Wallet/password extensions must never run in page context. */
+    public static boolean isSensitiveExtension(String name, String manifest) {
+        String hay = ((name == null ? "" : name) + " "
+            + (manifest == null ? "" : manifest)).toLowerCase();
+        String[] words = {"wallet","password","metamask","phantom","seed phrase",
+            "private key","authenticator","1password","bitwarden","lastpass",
+            "keepass","crypto signer","keystore"};
+        for (String w : words) if (hay.contains(w)) return true;
+        return false;
+    }
+    public static final String WEB_STORE_TERMS_WARNING =
+        "Downloads use Google's update endpoint, which is not a supported "
+        + "public API — Chrome Web Store terms may restrict this. "
+        + "Only simple content-script extensions can run; background pages "
+        + "and most chrome.* APIs are unsupported. Never install wallet or "
+        + "password-manager extensions here: scripts run in page context.";
 }

@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.4.4**, 221 KiB APK (226,596 bytes).
+Lightweight, private Android browser — **v0.4.5**, 225 KiB APK (230,692 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.4
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.5
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,8 +35,28 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.4.4)
+## Features (v0.4.5)
 
+- **v0.4.5 Route A Web Store import (Claude):** opening a
+  `chromewebstore.google.com/detail/…` page shows an **Install to
+  Venomeum** banner; paste-link/ID install in Extensions/Settings too.
+  CRX downloaded by extension ID, CRX3/CRX2 header parsed, embedded ID
+  verified against the requested ID, manifest + content scripts fed to
+  the existing installer. Extensions needing background pages, MV3
+  service workers, unsupported permissions, or unsupported `chrome.*`
+  APIs are **rejected with a reason list**. Shims: `chrome.storage`
+  local/sync (page-origin localStorage), `chrome.i18n.getMessage`
+  (bundled `_locales` messages), `chrome.runtime` id/getURL/getManifest.
+  Scripts run in an IIFE with a local `chrome` shim — nothing hung on
+  `window`, no native bridge exposed; the VMH_ prompt bridge stays
+  top-frame-checked. Manual `.crx`/`.zip`/`.user.js` import too.
+  ⚠ Honest limits: the CRX download uses Google's update endpoint,
+  which is **not a supported public API** — Chrome Web Store terms may
+  restrict it (warned in-app). Full CRX3 signature-chain verification
+  is not performed (ID/header match is). **Never install wallet or
+  password-manager extensions here** — scripts run in page context and
+  a malicious site could tamper with them; a warning fires on
+  wallet/password-looking extensions. Tests 276/276.
 - **v0.4.4 packaging-audit closure (Claude):** TLD-aware smart
   URL-vs-search (`assets/tlds.txt`, 634 common gTLDs + ccTLDs, loaded
   off-thread with built-in fallback — `example.com` navigates,
@@ -173,20 +193,23 @@ and empty states — never behind page content.
 Supported:
 
 - Userscripts (`.user.js`) with `@name` / `@match` / `@include`.
-- Unpacked extension `.zip` containing `manifest.json` with
-  `content_scripts` (`js` / `css` / `matches`).
+- Extension `.zip` / `.crx` containing `manifest.json` with
+  `content_scripts` (`js` / `css` / `matches`), plus Chrome Web Store
+  import (Route A, v0.4.5 — see honest limits above).
 - Match patterns subset: `*://*.domain/*` style, exact host, `<all_urls>`.
-- `GM_addStyle` and `GM_log` shims for userscripts.
+- `GM_addStyle` / `GM_log` shims, plus `chrome.storage` local/sync,
+  `chrome.i18n.getMessage`, `chrome.runtime` id/getURL basics.
 - Injection at page start (best effort) and page finish; enable/disable/
   remove list with match patterns shown; install only from a file you pick.
   The manager header states the subset up front, and failed installs explain
   the specific reason (missing/invalid manifest, no content_scripts, no
   matches, unsupported match pattern, missing files, wrong file type).
 
-**Not supported — no fake full-extension claims:** Chrome Web Store or any
-remote install, background pages/service workers, popup/options UI,
-`chrome.*` APIs, `webRequest`, native messaging. Extensions needing those
-will not work. Only install scripts you trust: they run inside pages.
+**Not supported — no fake full-extension claims:** background
+pages/service workers, popup/options UI, most `chrome.*` APIs,
+`webRequest`, native messaging. Extensions needing those are rejected
+with reasons. Only install scripts you trust: they run inside pages.
+No wallet/password extensions — ever.
 
 ## Build
 
@@ -206,7 +229,7 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(204 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
+(276 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
 gestures, UA/privacy, bookmark HTML, backup detection).
 
 ## Credits

@@ -97,7 +97,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.4.4 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.5 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -135,6 +135,7 @@ public class MainActivity extends Activity {
         final List<String> netlog = new ArrayList<>();
         int lastScrollY; float touchDownX, touchDownY; boolean pullArmed;
         Bitmap favicon;
+        String storePromptUrl; // v0.4.5 Web Store banner shown once per URL
     }
 
     final List<Tab> tabs = new ArrayList<>();
@@ -169,7 +170,7 @@ public class MainActivity extends Activity {
     final Handler uiHandler = new Handler(Looper.getMainLooper());
     int suggestionGen;
     Runnable pendingSuggestion;
-    // v0.4.4: TLD-aware address bar, cold-start timing, lazy crypto, reader
+    // v0.4.5: TLD-aware address bar, cold-start timing, lazy crypto, reader
     volatile java.util.Set<String> tldSet; // assets/tlds.txt, loaded off-thread
     long coldStartMs = -1;
     boolean cryptoModuleLoaded; // wallet/dApp links built only on demand
@@ -187,7 +188,7 @@ public class MainActivity extends Activity {
         try { WebView.setWebContentsDebuggingEnabled(
             prefs.getBoolean("webview_debugging", false)); } catch (Exception ignored) {}
         loadBlocklist(); // small built-in list, needed before first page
-        // v0.4.4 lazy init: ABP subscription cache + TLD list load off the
+        // v0.4.5 lazy init: ABP subscription cache + TLD list load off the
         // main thread; browsing/adblock catch up when they land (sets are
         // synchronized). Crypto links are not built at startup at all.
         new Thread(() -> { loadAbpRules(); loadTldList(); }, "vmh-lazy-init").start();
@@ -243,7 +244,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() { super.onPause(); saveSession(); }
 
-    // v0.4.4 memory trim: drop caches/logs, never tabs or user data.
+    // v0.4.5 memory trim: drop caches/logs, never tabs or user data.
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         trimMemory(BrowserLogic.trimAction(level));
@@ -873,6 +874,7 @@ public class MainActivity extends Activity {
                 injectCosmeticAndCustomCss(tab, url);
                 if (prefs.getBoolean("clipboard_prompt", true)) injectClipboardGuard(tab);
                 injectExtensions(tab, url);
+                maybeWebStoreBanner(tab, url);
                 saveSession();
             }
             @Override public void onReceivedHttpAuthRequest(WebView v,
@@ -1644,7 +1646,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- v0.4.4: reader mode ----------
+    // ---------- v0.4.5: reader mode ----------
     void readerMode() {
         Tab t = cur();
         if (t == null || t.home || BrowserLogic.isInternalUrl(t.url)) {
@@ -1714,7 +1716,7 @@ public class MainActivity extends Activity {
         dlg.setContentView(col);
         dlg.show();
     }
-    // ---------- v0.4.4: lazy crypto layer (built only on demand) ----------
+    // ---------- v0.4.5: lazy crypto layer (built only on demand) ----------
     void cryptoDialog() {
         cryptoModuleLoaded = true; // first tap pays the (tiny) build cost
         String[][] links = {
@@ -2074,7 +2076,7 @@ public class MainActivity extends Activity {
             hideSuggestions(); return;
         }
         int gen = ++suggestionGen;
-        // v0.4.4 inline history autocomplete: completion shown selected,
+        // v0.4.5 inline history autocomplete: completion shown selected,
         // typing/backspace overwrites it, Enter accepts the full text.
         if (!applyingCompletion && field.getSelectionStart() == q.length()) {
             String full = BrowserLogic.inlineCompletion(q, offlineCandidates());
@@ -2326,7 +2328,7 @@ public class MainActivity extends Activity {
         cats.add(nestedRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", this::scriptsSettings)));
-        cats.add(nestedRow("About", "Venomeum Browser v0.4.4",
+        cats.add(nestedRow("About", "Venomeum Browser v0.4.5",
             () -> settingsPage("About", this::aboutSettings)));
         settingsStack.clear();
         settingsPage("Settings", () -> cats);
@@ -2489,16 +2491,18 @@ public class MainActivity extends Activity {
         List<SettingRow> r = new ArrayList<>();
         r.add(nestedRow("Extensions (extension-lite)",
             loadArray("extensions").length() + " installed", this::extensionsDialog));
-        r.add(closingRow("Install script or zip", ".user.js / content-script .zip",
+        r.add(closingRow("Install script, zip or crx", ".user.js / .zip / .crx",
             this::pickExtensionFile));
+        r.add(closingRow("Install from Chrome Web Store", "Paste detail link or extension ID",
+            this::webStoreInstallDialog));
         r.add(nestedRow("Extension-lite limits",
-            "No Web Store, background pages, or chrome.* APIs",
+            "Content scripts only · no background/service worker",
             this::extensionLimitsDialog));
         return r;
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(nestedRow("About Venomeum Browser", "v0.4.4 · clean-room WebView",
+        r.add(nestedRow("About Venomeum Browser", "v0.4.5 · clean-room WebView",
             this::aboutDialog));
         r.add(nestedRow("Diagnostics", "Cold start · TLDs · memory",
             () -> new AlertDialog.Builder(this).setTitle("Diagnostics")
@@ -2832,7 +2836,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.4")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.5")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
@@ -2853,8 +2857,10 @@ public class MainActivity extends Activity {
         col.setBackgroundColor(BG2); col.setPadding(dp(12), dp(12), dp(12), dp(12));
         TextView head = tv("Extensions (extension-lite)", 16, INK);
         head.setPadding(0, 0, 0, dp(6)); col.addView(head);
-        TextView cap = tv("Supports userscripts (.user.js) and content-script .zip bundles. "
-            + "Background pages and chrome.* APIs are unsupported. No Chrome Web Store.", 12, MUTED);
+        TextView cap = tv("Supports userscripts (.user.js), content-script .zip/.crx bundles, "
+            + "and simple Chrome Web Store content-script extensions (Route A import). "
+            + "Background pages/service workers and most chrome.* APIs are unsupported. "
+            + "Never install wallet/password extensions here.", 12, MUTED);
         cap.setBackground(box(SURFACE, BORDER, 8));
         cap.setPadding(dp(10), dp(8), dp(10), dp(8));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -2862,7 +2868,10 @@ public class MainActivity extends Activity {
         clp.setMargins(0, 0, 0, dp(10)); cap.setLayoutParams(clp);
         col.addView(cap);
         AlertDialog[] holder = new AlertDialog[1];
-        Button install = btn("＋ Install from file (.user.js or .zip)");
+        Button store = btn("⬇ Install from Chrome Web Store (paste link / ID)");
+        store.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); webStoreInstallDialog(); });
+        col.addView(store);
+        Button install = btn("＋ Install from file (.user.js, .zip or .crx)");
         install.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); pickExtensionFile(); });
         col.addView(install);
         Button limits = btn("ℹ Extension-lite limits");
@@ -2897,13 +2906,19 @@ public class MainActivity extends Activity {
     void extensionLimitsDialog() {
         new AlertDialog.Builder(this).setTitle("Extension-lite subset")
             .setMessage("Supported:\n• Userscripts (.user.js) with @name/@match/@include\n"
-                + "• Unpacked extension .zip with manifest.json content_scripts (js/css + matches)\n"
+                + "• Extension .zip/.crx with manifest.json content_scripts (js/css + matches)\n"
+                + "• Chrome Web Store import (Route A): open a chromewebstore.google.com/detail page "
+                + "and tap Install to Venomeum, or paste a link/ID here\n"
                 + "• Match patterns: *://*.domain/* style subset, <all_urls>\n"
-                + "• GM_addStyle and GM_log shims\n"
-                + "• Injection at page start (best effort) and page finish\n\n"
-                + "NOT supported (no fake claims):\n• Chrome Web Store / remote install\n"
-                + "• background pages, popup UI, chrome.* APIs, webRequest, native messaging\n"
-                + "• Extensions needing those APIs will not work.\n\n"
+                + "• Shims: GM_addStyle/GM_log, chrome.storage.local/sync (page-origin localStorage), "
+                + "chrome.i18n.getMessage, chrome.runtime.id/getURL\n"
+                + "• Injection at page start (best effort) and page finish, wrapped in an IIFE "
+                + "with a local chrome shim (page cannot reach the bridge)\n\n"
+                + "NOT supported (no fake claims):\n"
+                + "• background pages, MV3 service workers, popup UI, most chrome.* APIs, "
+                + "webRequest, native messaging — such extensions are rejected with reasons\n"
+                + "• Full CRX3 signature-chain verification (ID/header match is verified)\n\n"
+                + "⚠ " + BrowserLogic.WEB_STORE_TERMS_WARNING + "\n\n"
                 + "Only install scripts you trust: they run inside pages you visit.")
             .setPositiveButton("OK", null).show();
     }
@@ -2959,8 +2974,8 @@ public class MainActivity extends Activity {
         if (req == REQ_FILE && data.getData() != null) {
             try (InputStream is = getContentResolver().openInputStream(data.getData())) {
                 byte[] bytes = readAll(is);
-                if (bytes.length > 5_000_000) {
-                    installError("File is larger than the 5 MB extension-lite limit.");
+                if (bytes.length > 10_000_000) {
+                    installError("File is larger than the 10 MB extension-lite limit.");
                     return;
                 }
                 installExtension(bytes);
@@ -2973,17 +2988,89 @@ public class MainActivity extends Activity {
 
     void installError(String reason) {
         new AlertDialog.Builder(this).setTitle("Could not install extension")
-            .setMessage(reason + "\n\nExtension-lite supports userscripts (.user.js) and "
-                + "content-script .zip bundles only — no Web Store, background pages, or chrome.* APIs.")
+            .setMessage(reason + "\n\nExtension-lite runs content scripts only — "
+                + "no background pages, service workers, or most chrome.* APIs.")
             .setPositiveButton("OK", null).show();
     }
 
+    // ---------- v0.4.5 Route A: Web Store import ----------
+    void maybeWebStoreBanner(Tab tab, String url) {
+        String id = BrowserLogic.webStoreExtensionId(url);
+        if (id == null || tab != cur() || url.equals(tab.storePromptUrl)) return;
+        tab.storePromptUrl = url;
+        new AlertDialog.Builder(this)
+            .setTitle("Install to Venomeum?")
+            .setMessage("Chrome Web Store extension " + id + "\n\n"
+                + "Extension-lite can import simple content-script extensions only. "
+                + "Anything needing a background page, service worker, or unsupported "
+                + "chrome.* APIs will be rejected with reasons.\n\n⚠ "
+                + BrowserLogic.WEB_STORE_TERMS_WARNING)
+            .setPositiveButton("Install to Venomeum", (d, w) -> downloadCrx(id))
+            .setNegativeButton("Not now", null).show();
+    }
+    void webStoreInstallDialog() {
+        EditText input = new EditText(this);
+        input.setHint("https://chromewebstore.google.com/detail/…  or extension ID");
+        input.setTextColor(INK); input.setHintTextColor(MUTED);
+        Tab t = cur();
+        String curId = t == null ? null : BrowserLogic.webStoreExtensionId(t.url);
+        if (curId != null) input.setText(curId);
+        new AlertDialog.Builder(this).setTitle("Install from Chrome Web Store")
+            .setMessage("⚠ " + BrowserLogic.WEB_STORE_TERMS_WARNING)
+            .setView(input)
+            .setPositiveButton("Download & install", (d, w) -> {
+                String text = input.getText().toString().trim();
+                String id = BrowserLogic.webStoreExtensionId(text);
+                if (id == null && BrowserLogic.isExtensionId(text.toLowerCase()))
+                    id = text.toLowerCase();
+                if (id == null) { installError("That is not a Web Store detail link or a 32-character extension ID (a-p)."); return; }
+                downloadCrx(id);
+            }).setNegativeButton("Cancel", null).show();
+    }
+    void downloadCrx(String id) {
+        toast("Downloading extension " + id + "…");
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                    new java.net.URL(BrowserLogic.crxDownloadUrl(id)).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(15000); conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", DESKTOP_UA);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                byte[] bytes;
+                try (InputStream is = conn.getInputStream()) { bytes = readAll(is); }
+                if (bytes.length > 10_000_000) throw new Exception("CRX larger than 10 MB limit");
+                uiHandler.post(() -> {
+                    try { installExtension(bytes, id, "Chrome Web Store"); }
+                    catch (Exception e) { installError(e.getMessage()); }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> installError("Download failed: " + e.getMessage()
+                    + "\nThe update endpoint is not a supported public API and may refuse the request."));
+            }
+        }, "vmh-crx-download").start();
+    }
     void installExtension(byte[] bytes) throws Exception {
+        installExtension(bytes, null, "file");
+    }
+    void installExtension(byte[] bytes, String expectedId, String source) throws Exception {
         JSONObject ext = new JSONObject();
-        boolean isZip = bytes.length > 2 && bytes[0] == 'P' && bytes[1] == 'K';
+        boolean isCrx = bytes.length > 4 && bytes[0]=='C' && bytes[1]=='r'
+            && bytes[2]=='2' && bytes[3]=='4';
+        byte[] zipBytes = bytes;
+        String crxId = expectedId;
+        if (isCrx) {
+            String err = BrowserLogic.verifyCrx(bytes, expectedId);
+            if (err != null) { installError(err); return; }
+            crxId = BrowserLogic.crxEmbeddedId(bytes);
+            int off = BrowserLogic.crxZipOffset(bytes);
+            zipBytes = java.util.Arrays.copyOfRange(bytes, off, bytes.length);
+        }
+        boolean isZip = zipBytes.length > 2 && zipBytes[0] == 'P' && zipBytes[1] == 'K';
         if (isZip) {
             Map<String, String> files = new HashMap<>();
-            ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes));
+            ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes));
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
@@ -2993,10 +3080,12 @@ public class MainActivity extends Activity {
             }
             String manifestText = null; String prefix = "";
             for (Map.Entry<String, String> e : files.entrySet()) {
-                if (e.getKey().endsWith("manifest.json")) {
-                    manifestText = e.getValue();
-                    prefix = e.getKey().substring(0, e.getKey().length() - "manifest.json".length());
-                    break;
+                if (e.getKey().equals("manifest.json") || e.getKey().endsWith("/manifest.json")) {
+                    // prefer the shallowest manifest
+                    if (manifestText == null || e.getKey().length() < prefix.length() + 13) {
+                        manifestText = e.getValue();
+                        prefix = e.getKey().substring(0, e.getKey().length() - "manifest.json".length());
+                    }
                 }
             }
             if (manifestText == null) {
@@ -3009,6 +3098,28 @@ public class MainActivity extends Activity {
                 installError(BrowserLogic.validateExtensionZip(true, false, false, 0, 0, 0, null));
                 return;
             }
+            // i18n messages (default locale, else en)
+            JSONObject messages = new JSONObject();
+            String locale = manifest.optString("default_locale", "en");
+            String msgText = files.get(prefix + "_locales/" + locale + "/messages.json");
+            if (msgText == null) msgText = files.get(prefix + "_locales/en/messages.json");
+            if (msgText != null) {
+                try {
+                    JSONObject raw = new JSONObject(msgText);
+                    java.util.Iterator<String> keys = raw.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        JSONObject v = raw.optJSONObject(k);
+                        if (v != null) messages.put(k, v.optString("message", ""));
+                    }
+                } catch (Exception ignored) {}
+            }
+            String rawName = manifest.optString("name", "Extension");
+            String name = rawName;
+            if (rawName.startsWith("__MSG_") && rawName.endsWith("__"))
+                name = messages.optString(rawName.substring(6, rawName.length() - 2), rawName);
+            // Reject unsupported extensions with a clear reason list.
+            java.util.List<String> reasons = BrowserLogic.manifestRejectReasons(manifestText);
             JSONArray matches = new JSONArray(), jsAll = new JSONArray(), cssAll = new JSONArray();
             int[] missing = {0};
             JSONArray scripts = manifest.optJSONArray("content_scripts");
@@ -3030,6 +3141,15 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+            for (int i = 0; i < jsAll.length(); i++)
+                for (String api : BrowserLogic.unsupportedChromeApis(jsAll.optString(i)))
+                    if (!reasons.contains(api + " used by content script"))
+                        reasons.add(api + " used by content script");
+            if (!reasons.isEmpty()) {
+                installError("\"" + name + "\" cannot run in extension-lite:\n• "
+                    + String.join("\n• ", reasons));
+                return;
+            }
             String badPattern = null;
             for (int i = 0; i < matches.length(); i++) {
                 badPattern = BrowserLogic.validateMatchPattern(matches.optString(i));
@@ -3039,9 +3159,25 @@ public class MainActivity extends Activity {
                 scripts != null && scripts.length() > 0, matches.length(),
                 jsAll.length() + cssAll.length(), missing[0], badPattern);
             if (zipError != null) { installError(zipError); return; }
-            ext.put("name", manifest.optString("name", "Extension"));
-            ext.put("type", "zip content-scripts");
+            ext.put("name", name);
+            ext.put("type", isCrx ? "crx content-scripts" : "zip content-scripts");
             ext.put("matches", matches); ext.put("js", jsAll); ext.put("css", cssAll);
+            ext.put("messages", messages);
+            if (crxId != null) ext.put("id", crxId);
+            ext.put("version", manifest.optString("version", ""));
+            ext.put("source", source);
+            if (BrowserLogic.isSensitiveExtension(name, manifestText)) {
+                final JSONObject pending = ext;
+                new AlertDialog.Builder(this)
+                    .setTitle("⚠ Wallet/password extension warning")
+                    .setMessage("\"" + name + "\" looks like a wallet or password extension. "
+                        + "Extension-lite scripts run in page context — a malicious site could "
+                        + "tamper with them. Do NOT use it for keys, seeds, or passwords. "
+                        + "Signing belongs in Venomeum Wallet.")
+                    .setPositiveButton("Install anyway", (d, w) -> finishInstall(pending))
+                    .setNegativeButton("Cancel", null).show();
+                return;
+            }
         } else {
             String code = new String(bytes, StandardCharsets.UTF_8);
             String scriptError = BrowserLogic.validateUserscript(code);
@@ -3064,12 +3200,60 @@ public class MainActivity extends Activity {
             ext.put("name", name); ext.put("type", "userscript");
             ext.put("matches", matches); ext.put("js", jsAll); ext.put("css", new JSONArray());
         }
-        ext.put("enabled", true);
-        JSONArray exts = loadArray("extensions");
-        exts.put(ext); saveArray("extensions", exts);
-        toast("Installed: " + ext.optString("name"));
+        finishInstall(ext);
     }
-
+    void finishInstall(JSONObject ext) {
+        try {
+            ext.put("enabled", true);
+            JSONArray exts = loadArray("extensions");
+            // Replace same-ID install instead of duplicating.
+            String id = ext.optString("id", "");
+            if (!id.isEmpty())
+                for (int i = exts.length() - 1; i >= 0; i--) {
+                    JSONObject o = exts.optJSONObject(i);
+                    if (o != null && id.equals(o.optString("id", ""))) exts.remove(i);
+                }
+            exts.put(ext); saveArray("extensions", exts);
+            toast("Installed: " + ext.optString("name"));
+        } catch (Exception e) { installError(e.getMessage()); }
+    }
+    /** chrome.* shim (storage/i18n/runtime basics), local to the IIFE. */
+    String chromeShimJs(JSONObject ext) {
+        String id = ext.optString("id", "venomeum-extension-lite");
+        JSONObject messages = ext.optJSONObject("messages");
+        return "var chrome=(function(){"
+            + "var ID=" + JSONObject.quote(id) + ";"
+            + "var MSG=" + (messages == null ? "{}" : messages.toString()) + ";"
+            + "function area(){var P='__vmh_ext_'+ID+'_';"
+            + "function read(k){try{var v=localStorage.getItem(P+k);return v===null?undefined:JSON.parse(v);}catch(e){return undefined;}}"
+            + "function done(cb,val){if(cb)try{cb(val);}catch(e){}return Promise.resolve(val);}"
+            + "return{"
+            + "get:function(keys,cb){var out={};"
+            + "if(keys===null||keys===undefined){for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);"
+            + "if(k&&k.indexOf(P)===0)out[k.slice(P.length)]=read(k.slice(P.length));}}"
+            + "else if(typeof keys==='string'){var v=read(keys);if(v!==undefined)out[keys]=v;}"
+            + "else if(Array.isArray(keys)){keys.forEach(function(k){var v=read(k);if(v!==undefined)out[k]=v;});}"
+            + "else{Object.keys(keys).forEach(function(k){var v=read(k);out[k]=v===undefined?keys[k]:v;});}"
+            + "return done(cb,out);},"
+            + "set:function(items,cb){Object.keys(items||{}).forEach(function(k){"
+            + "try{localStorage.setItem(P+k,JSON.stringify(items[k]));}catch(e){}});return done(cb);},"
+            + "remove:function(keys,cb){(Array.isArray(keys)?keys:[keys]).forEach(function(k){"
+            + "try{localStorage.removeItem(P+k);}catch(e){}});return done(cb);},"
+            + "clear:function(cb){var ks=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);"
+            + "if(k&&k.indexOf(P)===0)ks.push(k);}ks.forEach(function(k){localStorage.removeItem(k);});return done(cb);}"
+            + "};}"
+            + "var store=area();"
+            + "return{storage:{local:store,sync:store,onChanged:{addListener:function(){}}},"
+            + "i18n:{getMessage:function(k,subs){var m=MSG[k]||'';"
+            + "if(subs){(Array.isArray(subs)?subs:[subs]).forEach(function(v,i){"
+            + "m=m.replace(new RegExp('\\\\$'+(i+1),'g'),String(v));});}return m;},"
+            + "getUILanguage:function(){return navigator.language||'en';}},"
+            + "runtime:{id:ID,getURL:function(p){return 'venomeum-extension://'+ID+'/'+String(p||'').replace(/^\\//,'');},"
+            + "getManifest:function(){return{name:" + JSONObject.quote(ext.optString("name", ""))
+            + ",version:" + JSONObject.quote(ext.optString("version", "")) + "};},"
+            + "lastError:null}};"
+            + "})();";
+    }
     void injectExtensions(Tab tab, String url) {
         if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
         JSONArray exts = loadArray("extensions");
@@ -3082,11 +3266,17 @@ public class MainActivity extends Activity {
                 for (int j = 0; j < matches.length(); j++)
                     if (BrowserLogic.matchPattern(matches.optString(j), url)) { hit = true; break; }
             if (!hit) continue;
+            // Isolation as far as WebView allows: everything runs inside an
+            // IIFE; chrome/GM_* are locals, never hung on window, and no
+            // native bridge is exposed to extension code (VMH_ prompt
+            // bridge stays top-frame-checked and extension code gets no
+            // handle to it beyond what any page script has).
             StringBuilder sb = new StringBuilder();
             sb.append("(function(){try{");
-            sb.append("window.GM_addStyle=function(css){var s=document.createElement('style');")
+            sb.append(chromeShimJs(o));
+            sb.append("var GM_addStyle=function(css){var s=document.createElement('style');")
               .append("s.textContent=css;(document.head||document.documentElement).appendChild(s);};");
-            sb.append("window.GM_log=function(m){console.log('[Venomeum ext]',m);};");
+            sb.append("var GM_log=function(m){console.log('[Venomeum ext]',m);};");
             JSONArray css = o.optJSONArray("css");
             if (css != null) for (int j = 0; j < css.length(); j++)
                 sb.append("GM_addStyle(").append(JSONObject.quote(css.optString(j))).append(");");

@@ -7,7 +7,7 @@ public class BrowserLogicTest {
         if (Objects.equals(got, want)) pass++;
         else { fail++; System.out.println("FAIL " + name + ": got=" + got + " want=" + want); }
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         // URL vs search
         eq("domain", BrowserLogic.normalizeInput("example.com", "duckduckgo"), "https://example.com");
         eq("domain path", BrowserLogic.normalizeInput("example.com/a?b=1", "duckduckgo"), "https://example.com/a?b=1");
@@ -341,6 +341,94 @@ public class BrowserLogicTest {
         eq("cold label none", BrowserLogic.coldStartLabel(-1), "not measured yet");
         eq("crypto boundary no keys", BrowserLogic.CRYPTO_BOUNDARY.contains("No keys"), true);
         eq("crypto boundary never signs", BrowserLogic.CRYPTO_BOUNDARY.contains("never signs"), true);
+
+        // v0.4.5 Route A Web Store import
+        String extId = "abcdefghijklmnopabcdefghijklmnop";
+        eq("store id detail", BrowserLogic.webStoreExtensionId(
+            "https://chromewebstore.google.com/detail/some-ext/" + extId), extId);
+        eq("store id bare", BrowserLogic.webStoreExtensionId(
+            "https://chromewebstore.google.com/detail/" + extId + "?hl=en"), extId);
+        eq("store id legacy", BrowserLogic.webStoreExtensionId(
+            "https://chrome.google.com/webstore/detail/x/" + extId), extId);
+        eq("store id wrong host", BrowserLogic.webStoreExtensionId(
+            "https://example.com/detail/" + extId), null);
+        eq("store id bad chars", BrowserLogic.webStoreExtensionId(
+            "https://chromewebstore.google.com/detail/x/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), null);
+        eq("store id null", BrowserLogic.webStoreExtensionId(null), null);
+        eq("is ext id", BrowserLogic.isExtensionId(extId), true);
+        eq("is ext id short", BrowserLogic.isExtensionId("abc"), false);
+        eq("crx url", BrowserLogic.crxDownloadUrl(extId).contains("id%3D" + extId), true);
+        eq("crx url bad id", BrowserLogic.crxDownloadUrl("nope"), null);
+        // CRX3 fixture: header = signed_header_data(field 10000){crx_id(field1)=16 bytes}
+        byte[] idBytes = new byte[16];
+        for (int i = 0; i < 16; i++) idBytes[i] = (byte) (i * 17);
+        java.io.ByteArrayOutputStream signed = new java.io.ByteArrayOutputStream();
+        signed.write(0x0A); signed.write(16); signed.write(idBytes, 0, 16);
+        byte[] signedBytes = signed.toByteArray();
+        java.io.ByteArrayOutputStream header = new java.io.ByteArrayOutputStream();
+        // field 10000, wire 2: tag varint = (10000<<3)|2 = 80002 -> 0x82 0xF1 0x04
+        header.write(0x82); header.write(0xF1); header.write(0x04);
+        header.write(signedBytes.length); header.write(signedBytes, 0, signedBytes.length);
+        byte[] headerBytes = header.toByteArray();
+        java.io.ByteArrayOutputStream crx = new java.io.ByteArrayOutputStream();
+        crx.write(new byte[]{'C','r','2','4'}, 0, 4);
+        crx.write(new byte[]{3,0,0,0}, 0, 4);
+        crx.write(new byte[]{(byte) headerBytes.length,0,0,0}, 0, 4);
+        crx.write(headerBytes, 0, headerBytes.length);
+        crx.write(new byte[]{'P','K',3,4,1,2,3}, 0, 7);
+        byte[] crxBytes = crx.toByteArray();
+        String embedded = BrowserLogic.crxEmbeddedId(crxBytes);
+        eq("crx3 embedded id shape", BrowserLogic.isExtensionId(embedded), true);
+        eq("crx3 zip offset", crxBytes[BrowserLogic.crxZipOffset(crxBytes)], (byte) 'P');
+        eq("crx3 verify ok", BrowserLogic.verifyCrx(crxBytes, embedded), null);
+        eq("crx3 verify mismatch", BrowserLogic.verifyCrx(crxBytes, extId) != null, true);
+        eq("crx verify garbage", BrowserLogic.verifyCrx(new byte[]{1,2,3}, null) != null, true);
+        eq("crx offset zip not crx", BrowserLogic.crxZipOffset(new byte[]{'P','K',3,4,0,0,0,0,0,0,0,0,0,0,0,0}), -1);
+        // CRX2 fixture: pubkey "test-key" -> derived id
+        byte[] pub = "test-key".getBytes("UTF-8");
+        java.io.ByteArrayOutputStream crx2 = new java.io.ByteArrayOutputStream();
+        crx2.write(new byte[]{'C','r','2','4'}, 0, 4);
+        crx2.write(new byte[]{2,0,0,0}, 0, 4);
+        crx2.write(new byte[]{(byte) pub.length,0,0,0}, 0, 4);
+        crx2.write(new byte[]{4,0,0,0}, 0, 4);
+        crx2.write(pub, 0, pub.length);
+        crx2.write(new byte[]{9,9,9,9}, 0, 4);
+        crx2.write(new byte[]{'P','K',3,4}, 0, 4);
+        byte[] crx2Bytes = crx2.toByteArray();
+        eq("crx2 embedded id", BrowserLogic.crxEmbeddedId(crx2Bytes),
+            BrowserLogic.extensionIdFromPublicKey(pub));
+        eq("crx2 verify", BrowserLogic.verifyCrx(crx2Bytes,
+            BrowserLogic.extensionIdFromPublicKey(pub)), null);
+        // manifest reject reasons
+        eq("manifest ok", BrowserLogic.manifestRejectReasons(
+            "{\"name\":\"X\",\"content_scripts\":[{\"matches\":[\"*://*/*\"]}],\"permissions\":[\"storage\"]}").size(), 0);
+        eq("manifest background", BrowserLogic.manifestRejectReasons(
+            "{\"background\":{\"scripts\":[\"bg.js\"]},\"content_scripts\":[]}").toString()
+            .contains("background"), true);
+        eq("manifest service worker", BrowserLogic.manifestRejectReasons(
+            "{\"background\":{\"service_worker\":\"sw.js\"},\"content_scripts\":[{}]}").toString()
+            .contains("service_worker"), true);
+        eq("manifest no content scripts", BrowserLogic.manifestRejectReasons(
+            "{\"name\":\"X\"}").toString().contains("content_scripts"), true);
+        eq("manifest webrequest perm", BrowserLogic.manifestRejectReasons(
+            "{\"content_scripts\":[{}],\"permissions\":[\"webRequest\"]}").toString()
+            .contains("webRequest"), true);
+        eq("manifest null", BrowserLogic.manifestRejectReasons(null).size(), 1);
+        // unsupported chrome APIs in code
+        eq("api tabs", BrowserLogic.unsupportedChromeApis("chrome.tabs.query({})")
+            .contains("chrome.tabs"), true);
+        eq("api storage ok", BrowserLogic.unsupportedChromeApis(
+            "chrome.storage.local.get('x');chrome.i18n.getMessage('a');chrome.runtime.id").size(), 0);
+        eq("api runtime messaging", BrowserLogic.unsupportedChromeApis(
+            "chrome.runtime.sendMessage({})").size(), 1);
+        eq("api dedupe", BrowserLogic.unsupportedChromeApis(
+            "chrome.tabs.a;chrome.tabs.b").size(), 1);
+        // sensitive extensions + terms warning
+        eq("sensitive wallet", BrowserLogic.isSensitiveExtension("MetaMask Wallet", "{}"), true);
+        eq("sensitive password", BrowserLogic.isSensitiveExtension("X", "{\"description\":\"password manager\"}"), true);
+        eq("sensitive normal", BrowserLogic.isSensitiveExtension("Dark Reader", "{}"), false);
+        eq("terms warning api", BrowserLogic.WEB_STORE_TERMS_WARNING.contains("not a supported"), true);
+        eq("terms warning wallet", BrowserLogic.WEB_STORE_TERMS_WARNING.contains("wallet"), true);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }
