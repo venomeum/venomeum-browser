@@ -41,6 +41,24 @@ import android.webkit.WebSettings;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.GeolocationPermissions;
+import android.webkit.JsPromptResult;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.database.Cursor;
+import android.net.http.SslCertificate;
+import android.print.PrintManager;
+import android.provider.Settings;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.Collections;
+import java.util.HashMap;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -62,7 +80,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +88,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.3.1 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.0 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -80,6 +97,10 @@ public class MainActivity extends Activity {
     static final int MAX_TABS = 12;
     static final int REQ_FILE = 41;
     static final int REQ_QR = 42;
+    static final int REQ_IMPORT = 43;
+    static final int REQ_EXPORT = 44;
+    static final int REQ_BACKUP_IMPORT = 45;
+    static final int REQ_BACKUP_EXPORT = 46;
     static final String DESKTOP_UA =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
     // Venomeum Wallet v0.4.6/v0.4.7 selective monochrome halftone theme tokens
@@ -97,6 +118,9 @@ public class MainActivity extends Activity {
         WebView wv; boolean incognito; boolean home = true;
         int blocked; String title = "Home"; String url = "about:home";
         long lastUsed = System.currentTimeMillis();
+        final List<String> resources = new ArrayList<>();
+        final List<String> netlog = new ArrayList<>();
+        int lastScrollY; float touchDownX, touchDownY; boolean pullArmed;
     }
 
     final List<Tab> tabs = new ArrayList<>();
@@ -114,16 +138,23 @@ public class MainActivity extends Activity {
     final Map<String, Boolean> privateSite = new HashMap<>();
     ProgressBar progress;
     String defaultMobileUA = "";
+    LinearLayout chrome;
+    // v0.4.0 ABP engine state
+    final Set<String> abpHosts = new HashSet<>();
+    final Set<String> abpExceptions = new HashSet<>();
+    final List<String[]> cosmeticRules = new ArrayList<>();
+    int abpRuleCount;
 
     // ---------- lifecycle ----------
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("venomeum-browser", MODE_PRIVATE);
-        loadBlocklist();
+        loadBlocklist(); loadAbpRules();
         buildUi();
         Intent in = getIntent();
-        if (in != null && Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null) {
-            newTab(false, in.getData().toString(), true);
+        String intentUrl = urlFromIntent(in);
+        if (intentUrl != null) {
+            newTab(false, intentUrl, true);
         } else {
             restoreSession();
         }
@@ -133,13 +164,48 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent in) {
         super.onNewIntent(in);
-        if (in != null && Intent.ACTION_VIEW.equals(in.getAction()) && in.getData() != null)
-            newTab(false, in.getData().toString(), true);
+        String u = urlFromIntent(in);
+        if (u != null) newTab(false, u, true);
+    }
+    /** VIEW / WEB_SEARCH / SEARCH / SEND text intents (v0.4.0). */
+    String urlFromIntent(Intent in) {
+        if (in == null) return null;
+        String action = in.getAction();
+        if (Intent.ACTION_VIEW.equals(action) && in.getData() != null) {
+            String d = in.getData().toString();
+            if (d.startsWith("file://") || d.startsWith("content://")) return d;
+            return d;
+        }
+        if ("android.intent.action.WEB_SEARCH".equals(action)
+                || "android.intent.action.SEARCH".equals(action)) {
+            String q = in.getStringExtra("query");
+            if (q == null) q = in.getStringExtra(android.app.SearchManager.QUERY);
+            if (q != null && !q.trim().isEmpty())
+                return BrowserLogic.normalizeInput(q, engine());
+        }
+        if (Intent.ACTION_SEND.equals(action)) {
+            String text = in.getStringExtra(Intent.EXTRA_TEXT);
+            if (text != null && !text.trim().isEmpty())
+                return BrowserLogic.normalizeInput(text.trim(), engine());
+        }
+        return null;
+    }
+    @Override protected void onDestroy() {
+        if (prefs != null && prefs.getBoolean("clear_on_exit", false)) clearData();
+        super.onDestroy();
     }
 
     @Override protected void onPause() { super.onPause(); saveSession(); }
 
     @Override public boolean onKeyDown(int code, KeyEvent e) {
+        if (prefs.getBoolean("volume_scroll", false)
+                && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
+            Tab t = cur();
+            if (t != null && !t.home) {
+                t.wv.pageDown(code == KeyEvent.KEYCODE_VOLUME_DOWN);
+                return true;
+            }
+        }
         if (code == KeyEvent.KEYCODE_BACK) {
             Tab t = cur();
             if (t != null && !t.home && t.wv.canGoBack()) { t.wv.goBack(); return true; }
@@ -274,7 +340,7 @@ public class MainActivity extends Activity {
             address.setBackground(box(BG2, focus ? INK : BORDER, 24));
         });
 
-        LinearLayout chrome = new LinearLayout(this);
+        chrome = new LinearLayout(this);
         chrome.setOrientation(LinearLayout.VERTICAL);
         chrome.addView(addressRow); chrome.addView(toolbar);
         boolean top = prefs.getBoolean("toolbar_top", false);
@@ -474,16 +540,22 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(prefs.getBoolean("js_default", true));
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
+        s.setAllowFileAccess(true); // local HTML/text intents; file->file access stays off
+        s.setAllowContentAccess(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
         s.setSupportZoom(true); s.setSupportMultipleWindows(true);
-        s.setJavaScriptCanOpenWindowsAutomatically(false); s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(
+            !prefs.getBoolean("block_popups", true));
+        s.setBlockNetworkImage(prefs.getBoolean("block_images", false));
+        s.setLoadsImagesAutomatically(!prefs.getBoolean("block_images", false)
+            && !prefs.getBoolean("data_saver", false));
+        applyDarkMode(s); s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
         s.setLoadWithOverviewMode(true); s.setUseWideViewPort(true);
         s.setTextZoom(prefs.getInt("text_zoom", 100));
         CookieManager.getInstance().setAcceptCookie(prefs.getBoolean("cookies", true));
-        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv,
+            !prefs.getBoolean("block_third_cookies", true));
         wv.setBackgroundColor(BG);
         wv.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView v, int p) {
@@ -495,6 +567,11 @@ public class MainActivity extends Activity {
             }
             @Override public boolean onCreateWindow(WebView v, boolean dialog,
                     boolean userGesture, Message resultMsg) {
+                if (!BrowserLogic.popupAllowed(
+                        prefs.getBoolean("block_popups", true), userGesture)) {
+                    toast("Popup blocked");
+                    return false;
+                }
                 // target=_blank / window.open: internal-link trigger (v0.2.1).
                 WebView transport = new WebView(MainActivity.this);
                 transport.setWebViewClient(new WebViewClient() {
@@ -514,6 +591,42 @@ public class MainActivity extends Activity {
                 resultMsg.sendToTarget();
                 return true;
             }
+            @Override public void onGeolocationPermissionsShowPrompt(String origin,
+                    GeolocationPermissions.Callback cb) {
+                if (!prefs.getBoolean("location_prompt", true)) { cb.invoke(origin, false, false); return; }
+                new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Location request")
+                    .setMessage(BrowserLogic.hostOf(origin) + " wants your location.")
+                    .setPositiveButton("Allow once", (d, w) -> cb.invoke(origin, true, false))
+                    .setNegativeButton("Block", (d, w) -> cb.invoke(origin, false, false))
+                    .setOnCancelListener(d -> cb.invoke(origin, false, false)).show();
+            }
+            @Override public boolean onJsPrompt(WebView v, String url, String message,
+                    String defaultValue, JsPromptResult result) {
+                if (message != null && message.startsWith("VMH_PICK:")) {
+                    String sel = message.substring(9);
+                    String filter = BrowserLogic.markAsAdFilter(BrowserLogic.hostOf(url), sel);
+                    if (filter != null) { addCustomFilter(filter); toast("Marked as ad: " + filter); v.reload(); }
+                    result.confirm("");
+                    return true;
+                }
+                if (message != null && message.startsWith("VMH_CLIPBOARD")) {
+                    result.confirm("");
+                    if (prefs.getBoolean("clipboard_prompt", true))
+                        toast("Page tried to access clipboard (blocked prompt)");
+                    return true;
+                }
+                return false;
+            }
+            @Override public void onPermissionRequest(PermissionRequest req) {
+                new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Site permission request")
+                    .setMessage(BrowserLogic.hostOf(req.getOrigin().toString())
+                        + " requests: " + String.join(", ", req.getResources()))
+                    .setPositiveButton("Allow", (d, w) -> req.grant(req.getResources()))
+                    .setNegativeButton("Block", (d, w) -> req.deny())
+                    .setOnCancelListener(d -> req.deny()).show();
+            }
             @Override public void onReceivedTitle(WebView v, String title) {
                 if (title != null) tab.title = title;
             }
@@ -528,11 +641,32 @@ public class MainActivity extends Activity {
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 String url = req.getUrl().toString();
+                String host = BrowserLogic.hostOf(url);
+                boolean main = req.isForMainFrame();
+                if (!main) {
+                    synchronized (tab.resources) {
+                        if (tab.resources.size() < 400 && !tab.resources.contains(url))
+                            tab.resources.add(url);
+                    }
+                }
                 String origin = BrowserLogic.originOf(tab.url);
                 boolean adblock = siteBool(tab, "adblock", origin,
                     prefs.getBoolean("adblock_default", true));
-                if (adblock && BrowserLogic.isBlockedHost(BrowserLogic.hostOf(url), blocklist)) {
-                    tab.blocked++;
+                boolean blocked = adblock && !main
+                    && !BrowserLogic.isBlockedHost(host, abpExceptions)
+                    && (BrowserLogic.isBlockedHost(host, blocklist)
+                        || BrowserLogic.isBlockedHost(host, abpHosts));
+                boolean dataBlocked = BrowserLogic.shouldBlockForData(url,
+                    prefs.getBoolean("block_images", false),
+                    prefs.getBoolean("data_saver", false), main);
+                synchronized (tab.netlog) {
+                    tab.netlog.add(0, (blocked || dataBlocked ? "BLOCK " : "GET   ")
+                        + BrowserLogic.classifyResource(url) + " " + host + " "
+                        + url.substring(0, Math.min(url.length(), 120)));
+                    while (tab.netlog.size() > 200) tab.netlog.remove(tab.netlog.size() - 1);
+                }
+                if (blocked || dataBlocked) {
+                    if (blocked) tab.blocked++;
                     return new WebResourceResponse("text/plain", "utf-8",
                         new ByteArrayInputStream(new byte[0]));
                 }
@@ -540,6 +674,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onPageStarted(WebView v, String url, Bitmap fav) {
                 tab.url = url; tab.blocked = 0;
+                synchronized (tab.resources) { tab.resources.clear(); }
                 applySiteSettings(tab, url);
                 if (tab == cur()) address.setText(url);
                 injectExtensions(tab, url);
@@ -551,6 +686,8 @@ public class MainActivity extends Activity {
                 if (!tab.incognito && (url.startsWith("http://") || url.startsWith("https://")))
                     addHistory(tab.title, url);
                 if (prefs.getBoolean("dark_web", false)) injectDark(tab);
+                injectCosmeticAndCustomCss(tab, url);
+                if (prefs.getBoolean("clipboard_prompt", true)) injectClipboardGuard(tab);
                 injectExtensions(tab, url);
                 saveSession();
             }
@@ -568,6 +705,35 @@ public class MainActivity extends Activity {
             }
         });
         wv.setDownloadListener((url, ua, cd, mime, len) -> startDownload(url, ua, cd, mime));
+        wv.setOnLongClickListener(v -> longPressMenu(tab));
+        wv.setOnTouchListener((v, ev) -> {
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                tab.touchDownX = ev.getX(); tab.touchDownY = ev.getY();
+                tab.pullArmed = wv.getScrollY() <= 0;
+            } else if (ev.getAction() == MotionEvent.ACTION_UP) {
+                float dx = ev.getX() - tab.touchDownX;
+                float dy = ev.getY() - tab.touchDownY;
+                if (prefs.getBoolean("edge_swipe", true)) {
+                    int act = BrowserLogic.edgeSwipeAction(
+                        tab.touchDownX, dx, dy, wv.getWidth());
+                    if (act == -1 && wv.canGoBack()) { wv.goBack(); return true; }
+                    if (act == 1 && wv.canGoForward()) { wv.goForward(); return true; }
+                }
+                if (prefs.getBoolean("pull_refresh", true) && tab.pullArmed
+                        && BrowserLogic.isPullRefresh(dy, wv.getScrollY())
+                        && Math.abs(dx) < Math.abs(dy)) {
+                    wv.reload(); toast("Refreshing"); return true;
+                }
+            }
+            return false;
+        });
+        if (Build.VERSION.SDK_INT >= 23) wv.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+            int act = BrowserLogic.autoHideChrome(sy, tab.lastScrollY,
+                prefs.getBoolean("auto_hide_toolbar", false));
+            if (chrome != null && act == 1) chrome.setVisibility(View.GONE);
+            else if (chrome != null && act == -1) chrome.setVisibility(View.VISIBLE);
+            tab.lastScrollY = sy;
+        });
         return wv;
     }
 
@@ -610,8 +776,12 @@ public class MainActivity extends Activity {
             prefs.getBoolean("js_default", true)));
         boolean desktop = siteBool(tab, "desktop", origin,
             prefs.getBoolean("desktop_default", false));
-        s.setUserAgentString(desktop ? DESKTOP_UA : defaultMobileUA);
+        String preset = prefs.getString("ua_preset", "mobile");
+        s.setUserAgentString(desktop ? DESKTOP_UA
+            : BrowserLogic.uaPreset(preset, defaultMobileUA));
         s.setTextZoom(prefs.getInt("text_zoom", 100));
+        s.setBlockNetworkImage(prefs.getBoolean("block_images", false));
+        applyDarkMode(s);
     }
 
     void injectDark(Tab tab) {
@@ -651,7 +821,13 @@ public class MainActivity extends Activity {
         } else {
             t.home = false; t.url = url;
             applySiteSettings(t, url);
-            t.wv.loadUrl(url);
+            if (prefs.getBoolean("do_not_track", false)
+                    && (url.startsWith("http://") || url.startsWith("https://"))) {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("DNT", "1");
+                headers.put("Sec-GPC", "1");
+                t.wv.loadUrl(url, headers);
+            } else t.wv.loadUrl(url);
         }
         if (t == cur()) showTab(current);
         saveSession();
@@ -745,12 +921,16 @@ public class MainActivity extends Activity {
             String cookie = CookieManager.getInstance().getCookie(url);
             if (cookie != null) req.addRequestHeader("Cookie", cookie);
             req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            String loc = prefs.getString("download_location", "public");
+            if (loc.equals("app")) req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+            else if (loc.equals("documents")) req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOCUMENTS, name);
+            else req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
             DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            dm.enqueue(req);
+            long id = dm.enqueue(req);
             JSONArray a = loadArray("downloads");
             JSONObject o = new JSONObject();
             o.put("name", name); o.put("url", url); o.put("time", System.currentTimeMillis());
+            o.put("id", id); o.put("mime", mime == null ? "" : mime);
             a.put(o); saveArray("downloads", a);
             toast("Downloading " + name);
         } catch (Exception e) { toast("Download failed: " + e.getMessage()); }
@@ -945,6 +1125,12 @@ public class MainActivity extends Activity {
             {"↓", "Downloads", "downloads"}, {"⧉", "Copy link", "copy"},
             {"↗", "Open externally", "external"}, {"▣", "QR scan", "qr"},
             {"◑", "Dark web", "dark"}, {"◉", "Site controls", "site"},
+            // page 3: v0.4.0 page tools
+            {"▦", "Page tools", "pagetools"}, {"⛨", "Ad filters", "adfilters"},
+            {"◎", "Mark as ad", "markad"}, {"⇩", "Downloads", "downloads"},
+            {"↑", "Scroll top", "scrolltop"}, {"↓", "Scroll bottom", "scrollbottom"},
+            {"⌂", "Add to home", "addhome"}, {"⇪", "Backup", "backup"},
+            {"⚙", "Default browser", "defaultbrowser"}, {"ℹ", "Page info", "pageinfo"},
         };
         Dialog dlg = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
         LinearLayout sheet = new LinearLayout(this);
@@ -1009,7 +1195,10 @@ public class MainActivity extends Activity {
                 cell.setOnClickListener(v -> { dlg.dismiss(); menuAction(id); });
                 grid.addView(cell);
             }
-            dots.setText(page[0] == 0 ? "● ○" : "○ ●");
+            StringBuilder db = new StringBuilder();
+            for (int pi = 0; pi < BrowserLogic.menuPageCount(actions.length); pi++)
+                db.append(pi == page[0] ? "● " : "○ ");
+            dots.setText(db.toString().trim());
         };
         render[0].run();
         dots.setOnClickListener(v -> {
@@ -1077,8 +1266,8 @@ public class MainActivity extends Activity {
             case "newtab": newTab(false, "about:home"); break;
             case "private": newTab(true, "about:home"); break;
             case "closetab": closeTab(current); break;
-            case "bookmarks": listDialog("Bookmarks", "bookmarks"); break;
-            case "downloads": listDialog("Downloads", "downloads"); break;
+            case "bookmarks": bookmarksDialog(); break;
+            case "downloads": downloadsDialog(); break;
             case "copy": copyLink(); break;
             case "external": if (t != null && !t.home) confirmExternal(t.url); break;
             case "qr": qrScan(); break;
@@ -1088,6 +1277,15 @@ public class MainActivity extends Activity {
                 toast("Dark web content " + (prefs.getBoolean("dark_web", false) ? "ON" : "OFF"));
                 break;
             case "site": perSiteSheet(); break;
+            case "pagetools": pageToolsDialog(); break;
+            case "adfilters": adFiltersDialog(); break;
+            case "markad": markAsAd(); break;
+            case "scrolltop": if (t != null && !t.home) t.wv.pageUp(true); break;
+            case "scrollbottom": if (t != null && !t.home) t.wv.pageDown(true); break;
+            case "addhome": addShortcutDialog(); break;
+            case "backup": backupDialog(); break;
+            case "defaultbrowser": defaultBrowserSettings(); break;
+            case "pageinfo": pageInfoDialog(); break;
         }
     }
 
@@ -1099,6 +1297,24 @@ public class MainActivity extends Activity {
         Tab t = cur();
         if (t == null || t.home) { toast("Open a page first"); return; }
         if (t.incognito) { toast("Private tab: not saved"); return; }
+        if (key.equals("bookmarks")) {
+            EditText folder = new EditText(this);
+            folder.setHint("Folder (optional, e.g. Crypto)");
+            folder.setTextColor(INK); folder.setHintTextColor(MUTED);
+            new AlertDialog.Builder(this).setTitle("Add bookmark")
+                .setMessage(t.title + "\n" + t.url).setView(folder)
+                .setPositiveButton("Save", (d, w) -> {
+                    JSONArray a = loadArray(key);
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("title", t.title); o.put("url", t.url);
+                        o.put("folder", folder.getText().toString().trim());
+                        a.put(o);
+                    } catch (Exception ignored) {}
+                    saveArray(key, a); toast("Bookmark saved");
+                }).setNegativeButton("Cancel", null).show();
+            return;
+        }
         JSONArray a = loadArray(key);
         try {
             JSONObject o = new JSONObject();
@@ -1245,7 +1461,7 @@ public class MainActivity extends Activity {
         cats.add(new SettingRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", scriptsSettings())));
-        cats.add(new SettingRow("About", "Venomeum Browser v0.3.1",
+        cats.add(new SettingRow("About", "Venomeum Browser v0.4.0",
             () -> settingsPage("About", aboutSettings())));
         settingsPage("Settings", cats);
     }
@@ -1259,13 +1475,19 @@ public class MainActivity extends Activity {
             prefs.getBoolean("toolbar_top", false) ? "Top (restart applies)" : "Bottom (restart applies)",
             () -> { togglePref("toolbar_top"); toast("Restart app to move toolbar"); }));
         r.add(new SettingRow("Text zoom", prefs.getInt("text_zoom", 100) + "%", this::zoomDialog));
+        r.add(new SettingRow("Set as default browser", "System role / default apps",
+            this::defaultBrowserSettings));
+        r.add(new SettingRow("Download location", prefs.getString("download_location", "public"),
+            this::downloadLocationDialog));
+        r.add(new SettingRow("Downloads", loadArray("downloads").length() + " saved",
+            this::downloadsDialog));
         return r;
     }
     List<SettingRow> customizationSettings() {
         List<SettingRow> r = new ArrayList<>();
         r.add(new SettingRow("Text zoom", prefs.getInt("text_zoom", 100) + "%", this::zoomDialog));
         r.add(new SettingRow("Dark web content",
-            prefs.getBoolean("dark_web", false) ? "On (CSS invert)" : "Off",
+            prefs.getBoolean("dark_web", false) ? "On (algorithmic + invert fallback)" : "Off",
             () -> { togglePref("dark_web"); Tab t = cur(); if (t != null && !t.home) t.wv.reload(); }));
         r.add(new SettingRow("Toolbar position",
             prefs.getBoolean("toolbar_top", false) ? "Top (restart applies)" : "Bottom (restart applies)",
@@ -1273,6 +1495,13 @@ public class MainActivity extends Activity {
         r.add(new SettingRow("Homepage", prefs.getString("homepage", "about:home"),
             this::homepageDialog));
         r.add(new SettingRow("Theme", "Monochrome halftone (home/About/empty only)", this::aboutDialog));
+        r.add(new SettingRow("Auto-hide toolbar on scroll",
+            prefs.getBoolean("auto_hide_toolbar", false) ? "On" : "Off",
+            () -> { togglePref("auto_hide_toolbar"); if (chrome != null) chrome.setVisibility(View.VISIBLE); }));
+        r.add(new SettingRow("Custom CSS", prefs.getString("custom_css", "").isEmpty() ? "None" : "Set",
+            this::customCssDialog));
+        r.add(new SettingRow("User-agent preset", prefs.getString("ua_preset", "mobile"),
+            this::uaPresetDialog));
         return r;
     }
     List<SettingRow> privacySettings() {
@@ -1290,6 +1519,31 @@ public class MainActivity extends Activity {
             this::perSiteSheet));
         r.add(new SettingRow("History", loadArray("history").length() + " entries",
             () -> listDialog("History", "history")));
+        r.add(new SettingRow("Block third-party cookies",
+            prefs.getBoolean("block_third_cookies", true) ? "On" : "Off",
+            () -> { boolean v = !prefs.getBoolean("block_third_cookies", true);
+                prefs.edit().putBoolean("block_third_cookies", v).apply();
+                for (Tab tb : tabs) CookieManager.getInstance().setAcceptThirdPartyCookies(tb.wv, !v); }));
+        r.add(new SettingRow("Block popups",
+            prefs.getBoolean("block_popups", true) ? "On" : "Off",
+            () -> { togglePref("block_popups");
+                for (Tab tb : tabs) tb.wv.getSettings().setJavaScriptCanOpenWindowsAutomatically(
+                    !prefs.getBoolean("block_popups", true)); }));
+        r.add(new SettingRow("Clear data on exit",
+            prefs.getBoolean("clear_on_exit", false) ? "On" : "Off",
+            () -> togglePref("clear_on_exit")));
+        r.add(new SettingRow("Do Not Track (DNT + Sec-GPC)",
+            prefs.getBoolean("do_not_track", false) ? "On" : "Off",
+            () -> togglePref("do_not_track")));
+        r.add(new SettingRow("Location permission prompt",
+            prefs.getBoolean("location_prompt", true) ? "Ask" : "Block silently",
+            () -> { boolean v = !prefs.getBoolean("location_prompt", true);
+                prefs.edit().putBoolean("location_prompt", v).apply(); }));
+        r.add(new SettingRow("Clipboard access prompt",
+            prefs.getBoolean("clipboard_prompt", true) ? "On" : "Off",
+            () -> togglePref("clipboard_prompt")));
+        r.add(new SettingRow("Ad filters (ABP)", abpRuleCount + " rules · blocked here "
+            + (cur() == null ? 0 : cur().blocked), this::adFiltersDialog));
         r.add(new SettingRow("Clear browsing data", "History, cookies, cache, site data",
             this::clearData));
         return r;
@@ -1309,10 +1563,26 @@ public class MainActivity extends Activity {
             (t == null ? 0 : t.blocked) + " ad/tracker requests",
             () -> toast("Blocked " + (cur() == null ? 0 : cur().blocked) + " here")));
         r.add(new SettingRow("Downloads", loadArray("downloads").length() + " saved",
-            () -> listDialog("Downloads", "downloads")));
-        r.add(new SettingRow("Bookmarks", loadArray("bookmarks").length() + " saved",
-            () -> listDialog("Bookmarks", "bookmarks")));
+            this::downloadsDialog));
         r.add(new SettingRow("QR scan", "Installed scanner intent", this::qrScan));
+        r.add(new SettingRow("Page tools", "Resources · network · source · PDF · offline",
+            this::pageToolsDialog));
+        r.add(new SettingRow("Edge swipe back/forward",
+            prefs.getBoolean("edge_swipe", true) ? "On" : "Off", () -> togglePref("edge_swipe")));
+        r.add(new SettingRow("Pull to refresh",
+            prefs.getBoolean("pull_refresh", true) ? "On" : "Off", () -> togglePref("pull_refresh")));
+        r.add(new SettingRow("Volume-key scrolling",
+            prefs.getBoolean("volume_scroll", false) ? "On" : "Off", () -> togglePref("volume_scroll")));
+        r.add(new SettingRow("Block images",
+            prefs.getBoolean("block_images", false) ? "On" : "Off",
+            () -> { togglePref("block_images"); Tab tb = cur(); if (tb != null && !tb.home) tb.wv.reload(); }));
+        r.add(new SettingRow("Data saver (block media/fonts)",
+            prefs.getBoolean("data_saver", false) ? "On" : "Off",
+            () -> { togglePref("data_saver"); Tab tb = cur(); if (tb != null && !tb.home) tb.wv.reload(); }));
+        r.add(new SettingRow("Bookmarks & folders", loadArray("bookmarks").length() + " saved",
+            this::bookmarksDialog));
+        r.add(new SettingRow("Backup export/import", "Bookmarks, favorites, filters, settings",
+            this::backupDialog));
         return r;
     }
     List<SettingRow> scriptsSettings() {
@@ -1328,7 +1598,7 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(new SettingRow("About Venomeum Browser", "v0.3.1 · clean-room WebView",
+        r.add(new SettingRow("About Venomeum Browser", "v0.4.0 · clean-room WebView",
             this::aboutDialog));
         r.add(new SettingRow("Venomeum Wallet", "Signing lives there, never here",
             () -> loadIn(cur(), "https://github.com/venomeum/venomeum-wallet")));
@@ -1539,7 +1809,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.3.1")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.0")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
@@ -1647,6 +1917,19 @@ public class MainActivity extends Activity {
             String contents = data.getStringExtra("SCAN_RESULT");
             if (contents != null)
                 loadIn(cur(), BrowserLogic.normalizeInput(contents, engine()));
+            return;
+        }
+        if ((req == REQ_IMPORT || req == REQ_BACKUP_IMPORT) && data.getData() != null) {
+            try (InputStream is = getContentResolver().openInputStream(data.getData())) {
+                String text = new String(readAll(is), StandardCharsets.UTF_8);
+                if (req == REQ_BACKUP_IMPORT)
+                    toast(importBackupJson(text) ? "Backup imported" : "Not a Venomeum backup file");
+                else toast("Imported " + importBookmarksText(text) + " bookmarks");
+            } catch (Exception e) { toast("Import failed: " + e.getMessage()); }
+            return;
+        }
+        if ((req == REQ_EXPORT || req == REQ_BACKUP_EXPORT) && data.getData() != null) {
+            writeToUri(data.getData(), req == REQ_EXPORT ? bookmarksExportHtml() : backupJson());
             return;
         }
         if (req == REQ_FILE && data.getData() != null) {
@@ -1789,5 +2072,700 @@ public class MainActivity extends Activity {
             sb.append("}catch(e){console.log('[Venomeum ext error]',e);}})();");
             tab.wv.evaluateJavascript(sb.toString(), null);
         }
+    }
+
+    // ---------- v0.4.0: ABP adblock engine ----------
+    void parseAbpText(String text) {
+        if (text == null) return;
+        for (String line : text.split("\n")) {
+            String[] r = BrowserLogic.parseAbpLine(line);
+            if (r == null) continue;
+            abpRuleCount++;
+            if (r[0].equals("network")) abpHosts.add(r[1]);
+            else if (r[0].equals("exception")) abpExceptions.add(r[1]);
+            else cosmeticRules.add(r);
+        }
+    }
+    void loadAbpRules() {
+        abpHosts.clear(); abpExceptions.clear(); cosmeticRules.clear(); abpRuleCount = 0;
+        parseAbpText(prefs.getString("custom_filters", ""));
+        try {
+            File f = new File(getFilesDir(), "abp-subscription.txt");
+            if (f.exists()) parseAbpText(new String(
+                readAll(new FileInputStream(f)), StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
+    }
+    void addCustomFilter(String filter) {
+        String curFilters = prefs.getString("custom_filters", "");
+        if (!curFilters.contains(filter))
+            prefs.edit().putString("custom_filters",
+                curFilters.isEmpty() ? filter : curFilters + "\n" + filter).apply();
+        loadAbpRules();
+    }
+    void adFiltersDialog() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(14), dp(14), dp(14), dp(14));
+        TextView head = tv("Ad filters (ABP subset)", 16, INK); head.setPadding(0,0,0,dp(6));
+        col.addView(head);
+        TextView info = tv("Built-in hosts: " + blocklist.size()
+            + " · ABP rules loaded: " + abpRuleCount
+            + " (" + abpHosts.size() + " network, " + cosmeticRules.size() + " cosmetic, "
+            + abpExceptions.size() + " exceptions)\nBlocked on this page: "
+            + (cur() == null ? 0 : cur().blocked)
+            + "\nSubscription: " + prefs.getString("abp_subscription_url", "(none)")
+            + "\nUpdated: " + prefs.getString("abp_subscription_updated", "never"), 12, MUTED);
+        col.addView(info);
+        AlertDialog[] holder = new AlertDialog[1];
+        Button add = btn("＋ Add custom filter (||host^ or domain##selector)");
+        add.setOnClickListener(v -> { holder[0].dismiss(); addFilterDialog(); });
+        col.addView(add);
+        Button list = btn("Custom filters (" +
+            prefs.getString("custom_filters", "").split("\n").length + ")");
+        list.setOnClickListener(v -> { holder[0].dismiss(); customFiltersDialog(); });
+        col.addView(list);
+        Button sub = btn("List subscription URL / update now");
+        sub.setOnClickListener(v -> { holder[0].dismiss(); subscriptionDialog(); });
+        col.addView(sub);
+        Button mark = btn("◎ Mark as ad (tap element on page)");
+        mark.setOnClickListener(v -> { holder[0].dismiss(); markAsAd(); });
+        col.addView(mark);
+        ScrollView scroll = new ScrollView(this); scroll.addView(col);
+        holder[0] = new AlertDialog.Builder(this).setView(scroll)
+            .setNegativeButton("Close", null).create();
+        holder[0].show();
+    }
+    void addFilterDialog() {
+        EditText input = new EditText(this);
+        input.setHint("||ads.example.com^  or  example.com##.banner");
+        input.setTextColor(INK); input.setHintTextColor(MUTED);
+        new AlertDialog.Builder(this).setTitle("Add custom filter").setView(input)
+            .setPositiveButton("Add", (d, w) -> {
+                String f = input.getText().toString().trim();
+                String err = BrowserLogic.validateCustomFilter(f);
+                if (err != null) { toast(err); return; }
+                addCustomFilter(f); toast("Filter added");
+                Tab t = cur(); if (t != null && !t.home) t.wv.reload();
+            }).setNegativeButton("Cancel", null).show();
+    }
+    void customFiltersDialog() {
+        String text = prefs.getString("custom_filters", "");
+        String[] lines = text.isEmpty() ? new String[0] : text.split("\n");
+        if (lines.length == 0) {
+            new AlertDialog.Builder(this).setTitle("Custom filters")
+                .setMessage("None yet. Add ||host^ or domain##selector rules, or use Mark as ad.")
+                .setPositiveButton("OK", null).show(); return;
+        }
+        new AlertDialog.Builder(this).setTitle("Custom filters (tap to remove)")
+            .setItems(lines, (d, w) -> {
+                List<String> keep = new ArrayList<>();
+                for (int i = 0; i < lines.length; i++) if (i != w) keep.add(lines[i]);
+                prefs.edit().putString("custom_filters", String.join("\n", keep)).apply();
+                loadAbpRules(); toast("Filter removed");
+            }).setNegativeButton("Close", null).show();
+    }
+    void subscriptionDialog() {
+        EditText input = new EditText(this);
+        input.setText(prefs.getString("abp_subscription_url",
+            "https://easylist.to/easylist/easylist.txt"));
+        input.setTextColor(INK);
+        new AlertDialog.Builder(this).setTitle("Filter list subscription")
+            .setMessage("Paste an Adblock Plus format list URL. It is fetched as text, "
+                + "cached on device, and parsed locally (||host^ + ##selector subset).")
+            .setView(input)
+            .setPositiveButton("Update now", (d, w) -> {
+                String url = input.getText().toString().trim();
+                prefs.edit().putString("abp_subscription_url", url).apply();
+                updateSubscription(url);
+            }).setNegativeButton("Cancel", null).show();
+    }
+    void updateSubscription(String url) {
+        toast("Updating filter list…");
+        new Thread(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000); c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent", "VenomeumBrowser/0.4.0");
+                byte[] bytes = readAll(c.getInputStream());
+                if (bytes.length > 8_000_000) throw new Exception("list too large (>8 MB)");
+                File f = new File(getFilesDir(), "abp-subscription.txt");
+                try (FileOutputStream out = new FileOutputStream(f)) { out.write(bytes); }
+                runOnUiThread(() -> {
+                    loadAbpRules();
+                    prefs.edit().putString("abp_subscription_updated",
+                        new java.util.Date().toString()).apply();
+                    toast("Filter list updated: " + abpRuleCount + " ABP rules");
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("List update failed: " + e.getMessage()));
+            }
+        }).start();
+    }
+    void injectCosmeticAndCustomCss(Tab tab, String url) {
+        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
+        String origin = BrowserLogic.originOf(url);
+        boolean adblock = siteBool(tab, "adblock", origin,
+            prefs.getBoolean("adblock_default", true));
+        String css = adblock ? BrowserLogic.cosmeticCss(
+            BrowserLogic.cosmeticSelectorsFor(BrowserLogic.hostOf(url), cosmeticRules)) : "";
+        String custom = prefs.getString("custom_css", "");
+        String all = (css + "\n" + custom).trim();
+        if (all.isEmpty()) return;
+        tab.wv.evaluateJavascript("(function(){var s=document.createElement('style');"
+            + "s.textContent=" + JSONObject.quote(all) + ";"
+            + "(document.head||document.documentElement).appendChild(s);})();", null);
+    }
+    void injectClipboardGuard(Tab tab) {
+        tab.wv.evaluateJavascript("(function(){try{if(navigator.clipboard&&!window.__vmhClip){"
+            + "window.__vmhClip=1;var r=navigator.clipboard.readText;"
+            + "navigator.clipboard.readText=function(){prompt('VMH_CLIPBOARD');"
+            + "return Promise.reject(new Error('blocked by Venomeum'));};}})();", null);
+    }
+    void markAsAd() {
+        Tab t = cur();
+        if (t == null || t.home) { toast("Open a page first"); return; }
+        toast("Tap the element to hide");
+        t.wv.evaluateJavascript("(function(){"
+            + "function sel(el){if(el.id)return '#'+el.id;"
+            + "var c=(el.className&&el.className.toString)?el.className.toString().trim().split(/\\s+/).filter(Boolean):[];"
+            + "if(c.length)return el.tagName.toLowerCase()+'.'+c.join('.');"
+            + "var p=el.parentNode;if(!p)return el.tagName.toLowerCase();"
+            + "var i=Array.prototype.indexOf.call(p.children,el)+1;"
+            + "return el.tagName.toLowerCase()+':nth-child('+i+')';}"
+            + "document.addEventListener('click',function h(e){e.preventDefault();e.stopPropagation();"
+            + "document.removeEventListener('click',h,true);"
+            + "prompt('VMH_PICK:'+sel(e.target));},true);})();", null);
+    }
+
+    // ---------- v0.4.0: dark mode ----------
+    void applyDarkMode(WebSettings s) {
+        boolean dark = prefs.getBoolean("dark_web", false);
+        // Framework algorithmic darkening (API 33+) via reflection so older
+        // devices never link the method; CSS invert stays the fallback.
+        try {
+            java.lang.reflect.Method m = WebSettings.class
+                .getMethod("setAlgorithmicDarkeningAllowed", boolean.class);
+            m.invoke(s, dark);
+        } catch (Exception ignored) {}
+        try {
+            java.lang.reflect.Method m = WebSettings.class
+                .getMethod("setForceDark", int.class);
+            m.invoke(s, dark ? 2 : 0); // FORCE_DARK_ON / OFF
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- v0.4.0: page tools ----------
+    void pageToolsDialog() {
+        Tab t = cur();
+        if (t == null || t.home) { toast("Open a page first"); return; }
+        String[] items = {"Resource sniffer", "Network log", "Page info & certificate",
+            "View source", "Save as PDF", "Save offline page", "Mark as ad"};
+        new AlertDialog.Builder(this).setTitle("Page tools").setItems(items, (d, w) -> {
+            switch (w) {
+                case 0: resourceSniffer(); break;
+                case 1: networkLogDialog(); break;
+                case 2: pageInfoDialog(); break;
+                case 3: viewSource(); break;
+                case 4: savePdf(); break;
+                case 5: saveOffline(); break;
+                case 6: markAsAd(); break;
+            }
+        }).show();
+    }
+    void textDialog(String title, String body) {
+        TextView tv = tv(body, 12, INK);
+        tv.setTextIsSelectable(true);
+        ScrollView scroll = new ScrollView(this); scroll.addView(tv);
+        new AlertDialog.Builder(this).setTitle(title).setView(scroll)
+            .setPositiveButton("Copy", (d, w) -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText(title, body));
+                toast("Copied");
+            }).setNegativeButton("Close", null).show();
+    }
+    void resourceSniffer() {
+        Tab t = cur(); if (t == null) return;
+        t.wv.evaluateJavascript(
+            "(function(){var out=[];try{performance.getEntriesByType('resource')"
+            + ".forEach(function(e){out.push(e.name)});}catch(e){}"
+            + "document.querySelectorAll('img,script,link,video,audio,source')"
+            + ".forEach(function(el){var u=el.src||el.href;if(u)out.push(u)});"
+            + "return JSON.stringify(Array.from(new Set(out)).slice(0,400));})()",
+            value -> {
+                List<String> urls = new ArrayList<>();
+                try {
+                    String json = new org.json.JSONTokener(value).nextValue().toString();
+                    JSONArray a = new JSONArray(json);
+                    for (int i = 0; i < a.length(); i++) urls.add(a.optString(i));
+                } catch (Exception ignored) {}
+                synchronized (t.resources) {
+                    for (String u : t.resources) if (!urls.contains(u)) urls.add(u);
+                }
+                if (urls.isEmpty()) { toast("No resources found"); return; }
+                String[] items = new String[urls.size()];
+                for (int i = 0; i < urls.size(); i++)
+                    items[i] = BrowserLogic.classifyResource(urls.get(i)) + " · " + urls.get(i);
+                new AlertDialog.Builder(this).setTitle("Resources (" + urls.size() + ")")
+                    .setItems(items, (d, w) -> {
+                        String u = urls.get(w);
+                        new AlertDialog.Builder(this).setTitle(BrowserLogic.classifyResource(u))
+                            .setMessage(u)
+                            .setPositiveButton("Open", (dd, ww) -> loadIn(cur(), u))
+                            .setNeutralButton("Download", (dd, ww) ->
+                                startDownload(u, null, null, null))
+                            .setNegativeButton("Copy", (dd, ww) -> {
+                                ClipboardManager cm = (ClipboardManager)
+                                    getSystemService(CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(ClipData.newPlainText("url", u));
+                                toast("Copied");
+                            }).show();
+                    }).setNegativeButton("Close", null).show();
+            });
+    }
+    void networkLogDialog() {
+        Tab t = cur(); if (t == null) return;
+        StringBuilder sb = new StringBuilder();
+        synchronized (t.netlog) {
+            if (t.netlog.isEmpty()) sb.append("No requests logged yet on this tab.");
+            for (String line : t.netlog) sb.append(line).append("\n");
+        }
+        textDialog("Network log (newest first)", sb.toString());
+    }
+    void pageInfoDialog() {
+        Tab t = cur(); if (t == null || t.home) { toast("Open a page first"); return; }
+        String cert = "No certificate (not HTTPS, or WebView has none cached).";
+        try {
+            SslCertificate c = t.wv.getCertificate();
+            if (c != null) cert = BrowserLogic.certSummary(
+                c.getIssuedTo() == null ? "" : c.getIssuedTo().getCName(),
+                c.getIssuedBy() == null ? "" : c.getIssuedBy().getCName(),
+                String.valueOf(c.getValidNotBeforeDate()),
+                String.valueOf(c.getValidNotAfterDate()));
+        } catch (Exception ignored) {}
+        textDialog("Page info", "Title: " + t.title + "\nURL: " + t.url
+            + "\nHost: " + BrowserLogic.hostOf(t.url)
+            + "\nScheme: " + BrowserLogic.schemeOf(t.url)
+            + "\nBlocked here: " + t.blocked
+            + "\nResources seen: " + t.resources.size()
+            + "\n\nCertificate\n" + cert);
+    }
+    void viewSource() {
+        Tab t = cur(); if (t == null || t.home) { toast("Open a page first"); return; }
+        t.wv.evaluateJavascript(
+            "document.documentElement ? document.documentElement.outerHTML : ''",
+            value -> {
+                String html = value;
+                try { html = new org.json.JSONTokener(value).nextValue().toString(); }
+                catch (Exception ignored) {}
+                if (html.length() > 200_000) html = html.substring(0, 200_000) + "\n… truncated";
+                textDialog("View source", html);
+            });
+    }
+    void savePdf() {
+        Tab t = cur(); if (t == null || t.home) { toast("Open a page first"); return; }
+        try {
+            PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+            String name = (t.title == null || t.title.isEmpty() ? "Venomeum page" : t.title);
+            pm.print(name, t.wv.createPrintDocumentAdapter(name), null);
+        } catch (Exception e) { toast("PDF failed: " + e.getMessage()); }
+    }
+    void saveOffline() {
+        Tab t = cur(); if (t == null || t.home) { toast("Open a page first"); return; }
+        try {
+            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "offline");
+            if (!dir.exists()) dir.mkdirs();
+            String name = BrowserLogic.shortcutId(t.url) + "-"
+                + System.currentTimeMillis() + ".mht";
+            File out = new File(dir, name);
+            t.wv.saveWebArchive(out.getAbsolutePath(), false,
+                value -> toast(value == null ? "Offline save failed" : "Saved offline: " + name));
+        } catch (Exception e) { toast("Offline save failed: " + e.getMessage()); }
+    }
+
+    // ---------- v0.4.0: download manager ----------
+    void downloadLocationDialog() {
+        String[] names = {"Public Downloads folder", "Documents folder", "App folder (private)"};
+        String[] keys = {"public", "documents", "app"};
+        new AlertDialog.Builder(this).setTitle("Download location")
+            .setItems(names, (d, w) -> {
+                prefs.edit().putString("download_location", keys[w]).apply();
+                toast("Downloads go to: " + names[w]);
+            }).show();
+    }
+    void downloadsDialog() {
+        JSONArray a = loadArray("downloads");
+        if (a.length() == 0) {
+            new AlertDialog.Builder(this).setTitle("Downloads")
+                .setMessage("Nothing downloaded yet.\n\n✌ VENOMEUM")
+                .setPositiveButton("OK", null).show(); return;
+        }
+        DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        String[] items = new String[a.length()];
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            String name = o == null ? "" : o.optString("name", o.optString("url"));
+            String detail = o == null ? "" : o.optString("url");
+            long id = o == null ? -1 : o.optLong("id", -1);
+            if (id >= 0) {
+                try (Cursor cur = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                    if (cur != null && cur.moveToFirst()) {
+                        int status = cur.getInt(cur.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_STATUS));
+                        long done = cur.getLong(cur.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                        long total = cur.getLong(cur.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                        int pct = BrowserLogic.downloadPercent(done, total);
+                        detail = BrowserLogic.downloadStatusLabel(status)
+                            + (pct >= 0 ? " " + pct + "%" : "")
+                            + " · " + BrowserLogic.formatBytes(done)
+                            + (total > 0 ? " / " + BrowserLogic.formatBytes(total) : "");
+                    }
+                } catch (Exception ignored) {}
+            }
+            items[i] = name + "\n" + detail;
+        }
+        new AlertDialog.Builder(this).setTitle("Downloads")
+            .setItems(items, (d, w) -> downloadItemDialog(w))
+            .setNeutralButton("Location", (d, w) -> downloadLocationDialog())
+            .setNegativeButton("Close", null).show();
+    }
+    void downloadItemDialog(int idx) {
+        JSONArray a = loadArray("downloads");
+        JSONObject o = a.optJSONObject(idx);
+        if (o == null) return;
+        String[] actions = {"Open file", "Open source URL", "Copy URL",
+            "Delete download", "Remove from list"};
+        new AlertDialog.Builder(this).setTitle(o.optString("name", "Download"))
+            .setMessage(o.optString("url")
+                + "\n\nPause/resume: Android DownloadManager has no app pause API; "
+                + "use Delete to cancel a running download.")
+            .setItems(actions, (d, w) -> {
+                DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                long id = o.optLong("id", -1);
+                switch (w) {
+                    case 0:
+                        try {
+                            Uri uri = id >= 0 ? dm.getUriForDownloadedFile(id) : null;
+                            if (uri == null) { toast("File not ready yet"); break; }
+                            Intent i = new Intent(Intent.ACTION_VIEW);
+                            i.setDataAndType(uri, o.optString("mime", "*/*"));
+                            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivity(i);
+                        } catch (Exception e) { toast("No app can open this file"); }
+                        break;
+                    case 1: loadIn(cur(), o.optString("url")); break;
+                    case 2:
+                        ClipboardManager cm = (ClipboardManager)
+                            getSystemService(CLIPBOARD_SERVICE);
+                        cm.setPrimaryClip(ClipData.newPlainText("url", o.optString("url")));
+                        toast("Copied"); break;
+                    case 3:
+                        if (id >= 0) dm.remove(id);
+                        a.remove(idx); saveArray("downloads", a);
+                        toast("Download deleted"); break;
+                    case 4:
+                        a.remove(idx); saveArray("downloads", a);
+                        toast("Removed from list"); break;
+                }
+            }).show();
+    }
+
+    // ---------- v0.4.0: bookmarks / backup / shortcuts ----------
+    void bookmarksDialog() {
+        JSONArray a = loadArray("bookmarks");
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(14), dp(14), dp(14), dp(14));
+        AlertDialog[] holder = new AlertDialog[1];
+        Button imp = btn("Import bookmarks (HTML/JSON)");
+        imp.setOnClickListener(v -> { holder[0].dismiss(); pickImportFile(REQ_IMPORT); });
+        col.addView(imp);
+        Button exp = btn("Export bookmarks (HTML)");
+        exp.setOnClickListener(v -> { holder[0].dismiss(); createExportFile(REQ_EXPORT,
+            "venomeum-bookmarks.html", "text/html"); });
+        col.addView(exp);
+        if (a.length() == 0) col.addView(tv("No bookmarks yet.\n\n✌ VENOMEUM", 13, MUTED));
+        String lastFolder = null;
+        // Sort copy by folder then title for display.
+        List<JSONObject> sorted = new ArrayList<>();
+        for (int i = 0; i < a.length(); i++) if (a.optJSONObject(i) != null) sorted.add(a.optJSONObject(i));
+        Collections.sort(sorted, (x, y) -> {
+            int c = x.optString("folder").compareToIgnoreCase(y.optString("folder"));
+            return c != 0 ? c : x.optString("title").compareToIgnoreCase(y.optString("title"));
+        });
+        for (JSONObject o : sorted) {
+            String folder = o.optString("folder", "");
+            if (!folder.equals(lastFolder)) {
+                lastFolder = folder;
+                TextView fh = tv(folder.isEmpty() ? "Bookmarks" : "▸ " + folder, 13, MUTED);
+                fh.setPadding(0, dp(12), 0, dp(4)); col.addView(fh);
+            }
+            Button b = btn(o.optString("title", o.optString("url")) + "\n" + o.optString("url"));
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setOnClickListener(v -> { holder[0].dismiss(); loadIn(cur(), o.optString("url")); });
+            b.setOnLongClickListener(v -> {
+                holder[0].dismiss();
+                new AlertDialog.Builder(this).setTitle(o.optString("title"))
+                    .setItems(new String[]{"Open", "Add to homepage", "Add launcher shortcut", "Delete"},
+                    (d, w) -> {
+                        if (w == 0) loadIn(cur(), o.optString("url"));
+                        else if (w == 1) addFavorite(o.optString("title"), o.optString("url"));
+                        else if (w == 2) pinShortcut(o.optString("title"), o.optString("url"));
+                        else { removeBookmark(o.optString("url")); bookmarksDialog(); }
+                    }).show();
+                return true;
+            });
+            col.addView(b);
+        }
+        ScrollView scroll = new ScrollView(this); scroll.addView(col);
+        holder[0] = new AlertDialog.Builder(this).setTitle("Bookmarks")
+            .setView(scroll).setNegativeButton("Close", null).create();
+        holder[0].show();
+    }
+    void removeBookmark(String url) {
+        JSONArray a = loadArray("bookmarks"); JSONArray out = new JSONArray();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null && !o.optString("url").equals(url)) out.put(o);
+        }
+        saveArray("bookmarks", out); toast("Bookmark deleted");
+    }
+    void addFavorite(String title, String url) {
+        JSONArray a = loadArray("favorites");
+        try { JSONObject o = new JSONObject(); o.put("title", title); o.put("url", url); a.put(o); }
+        catch (Exception ignored) {}
+        saveArray("favorites", a); toast("Added to homepage");
+        if (cur() != null && cur().home) showTab(current);
+    }
+    void pinShortcut(String title, String url) {
+        if (url == null || url.isEmpty() || url.equals("about:home")) {
+            toast("Open a page first"); return;
+        }
+        try {
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null || !sm.isRequestPinShortcutSupported()) {
+                toast("Launcher does not support pinned shortcuts"); return;
+            }
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url), this, MainActivity.class);
+            ShortcutInfo info = new ShortcutInfo.Builder(this, BrowserLogic.shortcutId(url))
+                .setShortLabel(title == null || title.isEmpty() ? BrowserLogic.hostOf(url) : title)
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_launcher))
+                .setIntent(i).build();
+            sm.requestPinShortcut(info, null);
+            toast("Shortcut requested — confirm on launcher");
+        } catch (Exception e) { toast("Shortcut failed: " + e.getMessage()); }
+    }
+    void addShortcutDialog() {
+        Tab t = cur();
+        if (t == null || t.home) { toast("Open a page first"); return; }
+        new AlertDialog.Builder(this).setTitle("Add shortcut")
+            .setItems(new String[]{"Add to Venomeum homepage", "Add launcher shortcut"},
+            (d, w) -> {
+                if (w == 0) addFavorite(t.title, t.url);
+                else pinShortcut(t.title, t.url);
+            }).show();
+    }
+    void pickImportFile(int req) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("*/*");
+        try { startActivityForResult(i, req); }
+        catch (Exception e) { toast("No file picker available"); }
+    }
+    void createExportFile(int req, String name, String mime) {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType(mime);
+        i.putExtra(Intent.EXTRA_TITLE, name);
+        try { startActivityForResult(i, req); }
+        catch (Exception e) { toast("No file picker available"); }
+    }
+    String bookmarksExportHtml() {
+        StringBuilder sb = new StringBuilder(
+            "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" "
+            + "CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Venomeum Bookmarks</TITLE>\n"
+            + "<H1>Venomeum Bookmarks</H1>\n<DL><p>\n");
+        JSONArray a = loadArray("bookmarks");
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null) sb.append(BrowserLogic.bookmarkHtmlLine(
+                o.optString("title"), o.optString("url"), o.optString("folder"))).append("\n");
+        }
+        return sb.append("</DL><p>\n").toString();
+    }
+    int importBookmarksText(String text) {
+        JSONArray a = loadArray("bookmarks");
+        int added = 0;
+        try {
+            if (text.trim().startsWith("[")) {
+                JSONArray in = new JSONArray(text);
+                for (int i = 0; i < in.length(); i++) {
+                    JSONObject o = in.optJSONObject(i);
+                    if (o != null && o.optString("url").startsWith("http")) { a.put(o); added++; }
+                }
+            } else {
+                for (String line : text.split("\n")) {
+                    String[] bm = BrowserLogic.parseBookmarkHtmlLine(line);
+                    if (bm == null) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("title", bm[0]); o.put("url", bm[1]); o.put("folder", bm[2]);
+                    a.put(o); added++;
+                }
+            }
+        } catch (Exception ignored) {}
+        saveArray("bookmarks", a);
+        return added;
+    }
+    void backupDialog() {
+        new AlertDialog.Builder(this).setTitle("Data backup")
+            .setMessage("Exports bookmarks, favorites, history, custom filters, "
+                + "extension-lite list and settings as JSON. No passwords or keys "
+                + "(this browser holds none).")
+            .setItems(new String[]{"Export backup JSON", "Import backup JSON",
+                "Export bookmarks HTML", "Import bookmarks HTML/JSON"},
+            (d, w) -> {
+                if (w == 0) createExportFile(REQ_BACKUP_EXPORT, "venomeum-backup.json", "application/json");
+                else if (w == 1) pickImportFile(REQ_BACKUP_IMPORT);
+                else if (w == 2) createExportFile(REQ_EXPORT, "venomeum-bookmarks.html", "text/html");
+                else pickImportFile(REQ_IMPORT);
+            }).show();
+    }
+    String backupJson() {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("venomeum_backup", 1);
+            root.put("version", "0.4.0");
+            root.put("bookmarks", loadArray("bookmarks"));
+            root.put("favorites", loadArray("favorites"));
+            root.put("history", loadArray("history"));
+            root.put("extensions", loadArray("extensions"));
+            root.put("custom_filters", prefs.getString("custom_filters", ""));
+            JSONObject settings = new JSONObject();
+            for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+                String k = e.getKey();
+                if (k.startsWith("site_") || k.equals("session")) continue;
+                settings.put(k, String.valueOf(e.getValue()));
+            }
+            root.put("settings", settings);
+            return root.toString(2);
+        } catch (Exception e) { return "{}"; }
+    }
+    boolean importBackupJson(String text) {
+        if (!BrowserLogic.looksLikeBackupJson(text)) return false;
+        try {
+            JSONObject root = new JSONObject(text);
+            if (root.optJSONArray("bookmarks") != null) saveArray("bookmarks", root.optJSONArray("bookmarks"));
+            if (root.optJSONArray("favorites") != null) saveArray("favorites", root.optJSONArray("favorites"));
+            if (root.optJSONArray("history") != null) saveArray("history", root.optJSONArray("history"));
+            if (root.optJSONArray("extensions") != null) saveArray("extensions", root.optJSONArray("extensions"));
+            prefs.edit().putString("custom_filters", root.optString("custom_filters", "")).apply();
+            loadAbpRules();
+            return true;
+        } catch (Exception e) { return false; }
+    }
+    void writeToUri(Uri uri, String text) {
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            toast("Exported");
+        } catch (Exception e) { toast("Export failed: " + e.getMessage()); }
+    }
+
+    // ---------- v0.4.0: misc settings ----------
+    void defaultBrowserSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER)
+                        && !rm.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)) {
+                    startActivityForResult(
+                        rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER), 47);
+                    return;
+                }
+                if (rm != null && rm.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)) {
+                    toast("Venomeum is already the default browser"); return;
+                }
+            }
+            startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        } catch (Exception e) {
+            try { startActivity(new Intent(Settings.ACTION_APPLICATION_SETTINGS)); }
+            catch (Exception ignored) { toast("Open system Settings → Default apps → Browser"); }
+        }
+    }
+    void uaPresetDialog() {
+        String[] names = {"Mobile (default)", "Desktop", "iPhone", "iPad", "Android tablet"};
+        String[] keys = {"mobile", "desktop", "iphone", "ipad", "tablet"};
+        new AlertDialog.Builder(this).setTitle("User-agent preset")
+            .setItems(names, (d, w) -> {
+                prefs.edit().putString("ua_preset", keys[w]).apply();
+                Tab t = cur();
+                if (t != null && !t.home) { applySiteSettings(t, t.url); t.wv.reload(); }
+                toast("User-agent: " + names[w]);
+            }).show();
+    }
+    void customCssDialog() {
+        EditText input = new EditText(this);
+        input.setText(prefs.getString("custom_css", ""));
+        input.setHint("body{font-size:18px}  /* applied to every page */");
+        input.setTextColor(INK); input.setHintTextColor(MUTED);
+        input.setMinLines(4);
+        new AlertDialog.Builder(this).setTitle("Custom CSS").setView(input)
+            .setPositiveButton("Save", (d, w) -> {
+                prefs.edit().putString("custom_css", input.getText().toString()).apply();
+                Tab t = cur(); if (t != null && !t.home) t.wv.reload();
+                toast("Custom CSS saved");
+            }).setNegativeButton("Cancel", null).show();
+    }
+
+    // ---------- v0.4.0: long-press menu ----------
+    boolean longPressMenu(Tab tab) {
+        WebView.HitTestResult hit = tab.wv.getHitTestResult();
+        if (hit == null || hit.getExtra() == null) return false;
+        final String extra = hit.getExtra();
+        int type = hit.getType();
+        boolean isImage = type == WebView.HitTestResult.IMAGE_TYPE
+            || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
+        boolean isLink = type == WebView.HitTestResult.SRC_ANCHOR_TYPE
+            || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
+        if (!isImage && !isLink && type != WebView.HitTestResult.EMAIL_TYPE
+                && type != WebView.HitTestResult.PHONE_TYPE) return false;
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        if (isLink) {
+            labels.add("Open link"); actions.add(() -> loadIn(cur(), extra));
+            labels.add("Open in new tab"); actions.add(() -> newTab(tab.incognito, extra));
+            labels.add("Open in background tab"); actions.add(() -> {
+                int keep = current; newTab(tab.incognito, extra);
+                if (tabs.size() > 1) showTab(keep);
+            });
+            labels.add("Copy link"); actions.add(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("url", extra)); toast("Link copied");
+            });
+            labels.add("Copy link text / URL"); actions.add(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("text", extra)); toast("Copied");
+            });
+            labels.add("Share link"); actions.add(() -> {
+                Intent i = new Intent(Intent.ACTION_SEND); i.setType("text/plain");
+                i.putExtra(Intent.EXTRA_TEXT, extra);
+                startActivity(Intent.createChooser(i, "Share link"));
+            });
+        }
+        if (isImage) {
+            labels.add("View image"); actions.add(() -> loadIn(cur(), extra));
+            labels.add("Save image"); actions.add(() ->
+                startDownload(extra, null, null, "image/*"));
+            labels.add("Copy image URL"); actions.add(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("url", extra)); toast("Image URL copied");
+            });
+            labels.add("Search by image"); actions.add(() ->
+                loadIn(cur(), BrowserLogic.searchByImageUrl(extra)));
+        }
+        if (labels.isEmpty()) return false;
+        new AlertDialog.Builder(this)
+            .setTitle(extra.length() > 80 ? extra.substring(0, 80) + "…" : extra)
+            .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
+            .show();
+        return true;
     }
 }

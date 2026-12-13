@@ -275,4 +275,227 @@ public final class BrowserLogic {
     public static boolean quickGridEven(int count, int columns) {
         return count > 0 && columns > 0 && count % columns == 0;
     }
+
+    // ---------- v0.4.0: ABP filter engine (subset) ----------
+    /**
+     * Parse one Adblock Plus style line. Returns {type, value, domain} or
+     * null for comments/blank/unsupported. Types: "network" (||host^ or
+     * plain host), "exception" (@@||host^), "cosmetic" (##selector,
+     * domain##selector), "cosmetic-exception" (domain#@#selector).
+     * Unsupported options after $ are stripped for host rules.
+     */
+    public static String[] parseAbpLine(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty() || s.startsWith("!") || s.startsWith("[Adblock")) return null;
+        boolean exception = s.startsWith("@@");
+        if (exception) s = s.substring(2);
+        int cosEx = s.indexOf("#@#");
+        int cos = s.indexOf("##");
+        if (cosEx >= 0) {
+            String dom = s.substring(0, cosEx).trim().toLowerCase();
+            String sel = s.substring(cosEx + 3).trim();
+            if (sel.isEmpty()) return null;
+            return new String[]{"cosmetic-exception", sel, dom};
+        }
+        if (cos >= 0) {
+            String dom = s.substring(0, cos).trim().toLowerCase();
+            String sel = s.substring(cos + 2).trim();
+            if (sel.isEmpty() || sel.contains("{") || sel.contains("}")) return null;
+            return new String[]{"cosmetic", sel, dom};
+        }
+        String rule = s;
+        int dollar = rule.indexOf('$');
+        if (dollar >= 0) rule = rule.substring(0, dollar);
+        String host = null;
+        if (rule.startsWith("||")) {
+            String rest = rule.substring(2);
+            if (rest.startsWith("*.")) rest = rest.substring(2);
+            int end = rest.length();
+            for (char c : new char[]{'^', '/', '*', ':', '?'}) {
+                int i = rest.indexOf(c); if (i >= 0) end = Math.min(end, i);
+            }
+            host = rest.substring(0, end);
+        } else if (rule.matches("(?i)[a-z0-9-]+(\\.[a-z0-9-]+)+\\^?")) {
+            host = rule.replace("^", "");
+        } else if (rule.startsWith("|http")) {
+            host = hostOf(rule.substring(1));
+        }
+        if (host == null) return null;
+        host = host.trim().toLowerCase();
+        if (host.startsWith("*.")) host = host.substring(2);
+        if (!host.contains(".") || host.contains(" ") || host.contains("*")) return null;
+        return new String[]{exception ? "exception" : "network", host, ""};
+    }
+
+    /** Cosmetic selectors applying to host (global + matching domain rules). */
+    public static java.util.List<String> cosmeticSelectorsFor(String host,
+            java.util.List<String[]> cosmeticRules) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        java.util.Set<String> excluded = new java.util.HashSet<>();
+        if (cosmeticRules == null) return out;
+        String h = host == null ? "" : host.toLowerCase();
+        for (String[] r : cosmeticRules) {
+            if (r == null || r.length < 3) continue;
+            boolean domMatch = r[2].isEmpty() || h.equals(r[2]) || h.endsWith("." + r[2]);
+            if (!domMatch) continue;
+            if (r[0].equals("cosmetic-exception")) excluded.add(r[1]);
+            else if (r[0].equals("cosmetic") && !out.contains(r[1])) out.add(r[1]);
+        }
+        out.removeAll(excluded);
+        return out;
+    }
+
+    /** CSS hiding rule for selectors; unsafe selectors are dropped. */
+    public static String cosmeticCss(java.util.List<String> selectors) {
+        StringBuilder sb = new StringBuilder();
+        if (selectors != null) for (String sel : selectors) {
+            if (sel == null || sel.contains("{") || sel.contains("}")
+                    || sel.contains("<") || sel.length() > 300) continue;
+            if (sb.length() > 0) sb.append(",");
+            sb.append(sel);
+        }
+        return sb.length() == 0 ? "" : sb + "{display:none!important}";
+    }
+
+    public static String validateCustomFilter(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "Filter is empty.";
+        if (parseAbpLine(raw) == null)
+            return "Unsupported filter. Use ||host^, plain host, ##selector or domain##selector.";
+        return null;
+    }
+
+    public static String markAsAdFilter(String host, String selector) {
+        if (host == null || host.isEmpty() || selector == null || selector.trim().isEmpty())
+            return null;
+        String sel = selector.trim();
+        if (sel.contains("{") || sel.contains("}") || sel.length() > 300) return null;
+        return host.toLowerCase() + "##" + sel;
+    }
+
+    // ---------- v0.4.0: downloads / resources / network ----------
+    public static String downloadStatusLabel(int status) {
+        switch (status) {
+            case 1: return "Pending";    // STATUS_PENDING
+            case 2: return "Running";    // STATUS_RUNNING
+            case 4: return "Paused";     // STATUS_PAUSED
+            case 8: return "Done";       // STATUS_SUCCESSFUL
+            case 16: return "Failed";    // STATUS_FAILED
+            default: return "Unknown";
+        }
+    }
+    public static int downloadPercent(long done, long total) {
+        if (total <= 0) return -1;
+        return (int) Math.max(0, Math.min(100, done * 100 / total));
+    }
+    public static String formatBytes(long bytes) {
+        if (bytes < 0) return "?";
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024)
+            return String.format(java.util.Locale.US, "%.1f MB", bytes / 1048576.0);
+        return String.format(java.util.Locale.US, "%.2f GB", bytes / 1073741824.0);
+    }
+    public static String classifyResource(String url) {
+        String u = url == null ? "" : url.toLowerCase().split("[?#]")[0];
+        if (u.matches(".*\\.(png|jpe?g|gif|webp|svg|ico|avif)$")) return "image";
+        if (u.matches(".*\\.(js|mjs)$")) return "script";
+        if (u.endsWith(".css")) return "style";
+        if (u.matches(".*\\.(woff2?|ttf|otf|eot)$")) return "font";
+        if (u.matches(".*\\.(mp4|webm|mp3|ogg|wav|m4a)$")) return "media";
+        if (u.matches(".*\\.(json|xml|txt)$")) return "data";
+        if (u.matches(".*\\.(html?|php|aspx?)$") || u.endsWith("/")) return "document";
+        return "other";
+    }
+    /** Data-saver / image-blocking decision for a subresource. */
+    public static boolean shouldBlockForData(String url, boolean blockImages,
+            boolean dataSaver, boolean isMainFrame) {
+        if (isMainFrame) return false;
+        String kind = classifyResource(url);
+        if (blockImages && kind.equals("image")) return true;
+        return dataSaver && (kind.equals("media") || kind.equals("font"));
+    }
+
+    // ---------- v0.4.0: gestures ----------
+    /** Edge swipe: -1 back, +1 forward, 0 none. startX/width in px. */
+    public static int edgeSwipeAction(float startX, float dx, float dy, float width) {
+        if (width <= 0 || Math.abs(dx) < 80 || Math.abs(dy) > Math.abs(dx)) return 0;
+        if (startX < width * 0.08f && dx > 0) return -1;
+        if (startX > width * 0.92f && dx < 0) return 1;
+        return 0;
+    }
+    public static boolean isPullRefresh(float dy, int scrollY) {
+        return scrollY <= 0 && dy > 140;
+    }
+    /** Auto-hide: hide chrome scrolling down past threshold, show scrolling up. */
+    public static int autoHideChrome(int scrollY, int lastY, boolean enabled) {
+        if (!enabled) return 0; // keep visible
+        if (scrollY > lastY + 24 && scrollY > 160) return 1;  // hide
+        if (scrollY < lastY - 24 || scrollY <= 40) return -1; // show
+        return 0;
+    }
+
+    // ---------- v0.4.0: privacy / UA / misc ----------
+    public static String uaPreset(String key, String mobileUa) {
+        if ("desktop".equals(key))
+            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+        if ("iphone".equals(key))
+            return "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+        if ("ipad".equals(key))
+            return "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+        if ("tablet".equals(key))
+            return "Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+        return mobileUa == null ? "" : mobileUa;
+    }
+    public static boolean popupAllowed(boolean blockPopups, boolean userGesture) {
+        return !blockPopups || userGesture;
+    }
+    public static String searchByImageUrl(String imageUrl) {
+        try {
+            return "https://lens.google.com/uploadbyurl?url="
+                + URLEncoder.encode(imageUrl == null ? "" : imageUrl, "UTF-8");
+        } catch (UnsupportedEncodingException e) { return "https://lens.google.com/"; }
+    }
+    public static String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;");
+    }
+    public static String bookmarkHtmlLine(String title, String url, String folder) {
+        String t = escapeHtml(title == null || title.isEmpty() ? url : title);
+        String f = folder == null || folder.trim().isEmpty() ? "" :
+            " data-folder=\"" + escapeHtml(folder.trim()) + "\"";
+        return "<DT><A HREF=\"" + escapeHtml(url) + "\"" + f + ">" + t + "</A>";
+    }
+    /** Extract {title,url,folder} from one Netscape bookmark HTML line. */
+    public static String[] parseBookmarkHtmlLine(String line) {
+        if (line == null) return null;
+        java.util.regex.Matcher m = Pattern.compile(
+            "(?i)<A\\s+[^>]*HREF=\"([^\"]+)\"[^>]*>(.*?)</A>").matcher(line);
+        if (!m.find()) return null;
+        String url = m.group(1).replace("&amp;", "&");
+        String title = m.group(2).replaceAll("<[^>]+>", "").trim();
+        java.util.regex.Matcher f = Pattern.compile(
+            "(?i)data-folder=\"([^\"]*)\"").matcher(line);
+        String folder = f.find() ? f.group(1) : "";
+        if (!(url.startsWith("http://") || url.startsWith("https://"))) return null;
+        return new String[]{title.isEmpty() ? url : title, url, folder};
+    }
+    public static boolean looksLikeBackupJson(String text) {
+        if (text == null) return false;
+        String s = text.trim();
+        return s.startsWith("{") && s.contains("\"venomeum_backup\"");
+    }
+    public static String shortcutId(String url) {
+        String h = hostOf(url == null ? "" : url);
+        String id = (h.isEmpty() ? "page" : h).replaceAll("[^a-z0-9]+", "-");
+        return "vmh-" + id;
+    }
+    public static String certSummary(String issuedTo, String issuedBy,
+            String validFrom, String validTo) {
+        return "Issued to: " + (issuedTo == null || issuedTo.isEmpty() ? "(unknown)" : issuedTo)
+            + "\nIssued by: " + (issuedBy == null || issuedBy.isEmpty() ? "(unknown)" : issuedBy)
+            + "\nValid from: " + (validFrom == null ? "?" : validFrom)
+            + "\nValid until: " + (validTo == null ? "?" : validTo);
+    }
 }

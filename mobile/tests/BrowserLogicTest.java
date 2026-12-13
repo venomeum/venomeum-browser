@@ -125,6 +125,77 @@ public class BrowserLogicTest {
         eq("quick rows 18/6", BrowserLogic.quickLinkRows(18, 6), 3);
         eq("quick grid even 18/6", BrowserLogic.quickGridEven(18, 6), true);
         eq("quick grid uneven 17/6", BrowserLogic.quickGridEven(17, 6), false);
+        // v0.4.0 ABP engine
+        eq("abp network", BrowserLogic.parseAbpLine("||ads.example.com^")[1], "ads.example.com");
+        eq("abp network type", BrowserLogic.parseAbpLine("||ads.example.com^$third-party")[0], "network");
+        eq("abp exception", BrowserLogic.parseAbpLine("@@||good.example.com^")[0], "exception");
+        eq("abp plain host", BrowserLogic.parseAbpLine("tracker.example.net")[1], "tracker.example.net");
+        eq("abp cosmetic global", BrowserLogic.parseAbpLine("##.banner")[1], ".banner");
+        eq("abp cosmetic domain", BrowserLogic.parseAbpLine("example.com##.ad")[2], "example.com");
+        eq("abp cosmetic exception", BrowserLogic.parseAbpLine("example.com#@#.ad")[0], "cosmetic-exception");
+        eq("abp comment", BrowserLogic.parseAbpLine("! comment"), null);
+        eq("abp header", BrowserLogic.parseAbpLine("[Adblock Plus 2.0]"), null);
+        eq("abp unsupported regex", BrowserLogic.parseAbpLine("/ads[0-9]+/"), null);
+        eq("abp wildcard host rejected", BrowserLogic.parseAbpLine("||*.example.com^")[1], "example.com");
+        java.util.List<String[]> cos = new java.util.ArrayList<>();
+        cos.add(BrowserLogic.parseAbpLine("##.global-ad"));
+        cos.add(BrowserLogic.parseAbpLine("example.com##.local-ad"));
+        cos.add(BrowserLogic.parseAbpLine("other.com##.nope"));
+        cos.add(BrowserLogic.parseAbpLine("example.com#@#.global-ad"));
+        eq("cosmetic for host", BrowserLogic.cosmeticSelectorsFor("www.example.com", cos).toString(), "[.local-ad]");
+        eq("cosmetic css", BrowserLogic.cosmeticCss(java.util.Arrays.asList(".a", "#b")),
+            ".a,#b{display:none!important}");
+        eq("cosmetic css unsafe dropped",
+            BrowserLogic.cosmeticCss(java.util.Arrays.asList(".a{color:red}")), "");
+        eq("validate filter ok", BrowserLogic.validateCustomFilter("||x.example.com^"), null);
+        eq("validate filter bad", BrowserLogic.validateCustomFilter("hello world") != null, true);
+        eq("mark as ad", BrowserLogic.markAsAdFilter("Example.com", ".banner"), "example.com##.banner");
+        eq("mark as ad unsafe", BrowserLogic.markAsAdFilter("example.com", ".a{}"), null);
+        // downloads / resources
+        eq("dl status done", BrowserLogic.downloadStatusLabel(8), "Done");
+        eq("dl status running", BrowserLogic.downloadStatusLabel(2), "Running");
+        eq("dl percent", BrowserLogic.downloadPercent(50, 200), 25);
+        eq("dl percent unknown", BrowserLogic.downloadPercent(50, 0), -1);
+        eq("bytes kb", BrowserLogic.formatBytes(2048), "2.0 KB");
+        eq("bytes mb", BrowserLogic.formatBytes(5 * 1024 * 1024), "5.0 MB");
+        eq("classify image", BrowserLogic.classifyResource("https://x.io/a.PNG?v=1"), "image");
+        eq("classify script", BrowserLogic.classifyResource("https://x.io/app.js"), "script");
+        eq("classify media", BrowserLogic.classifyResource("https://x.io/v.mp4"), "media");
+        eq("data block image", BrowserLogic.shouldBlockForData("https://x.io/a.png", true, false, false), true);
+        eq("data main frame kept", BrowserLogic.shouldBlockForData("https://x.io/a.png", true, true, true), false);
+        eq("data saver media", BrowserLogic.shouldBlockForData("https://x.io/v.mp4", false, true, false), true);
+        eq("data saver script kept", BrowserLogic.shouldBlockForData("https://x.io/a.js", false, true, false), false);
+        // gestures
+        eq("edge swipe back", BrowserLogic.edgeSwipeAction(10, 120, 10, 1000), -1);
+        eq("edge swipe forward", BrowserLogic.edgeSwipeAction(990, -120, 10, 1000), 1);
+        eq("edge swipe middle none", BrowserLogic.edgeSwipeAction(500, 200, 0, 1000), 0);
+        eq("edge swipe vertical none", BrowserLogic.edgeSwipeAction(10, 120, 300, 1000), 0);
+        eq("pull refresh", BrowserLogic.isPullRefresh(200, 0), true);
+        eq("pull refresh scrolled", BrowserLogic.isPullRefresh(200, 500), false);
+        eq("autohide down", BrowserLogic.autoHideChrome(500, 400, true), 1);
+        eq("autohide up", BrowserLogic.autoHideChrome(300, 400, true), -1);
+        eq("autohide disabled", BrowserLogic.autoHideChrome(500, 400, false), 0);
+        // privacy / UA / bookmarks / backup
+        eq("ua desktop", BrowserLogic.uaPreset("desktop", "M").contains("X11"), true);
+        eq("ua iphone", BrowserLogic.uaPreset("iphone", "M").contains("iPhone"), true);
+        eq("ua mobile fallback", BrowserLogic.uaPreset("mobile", "MOBILE"), "MOBILE");
+        eq("popup blocked no gesture", BrowserLogic.popupAllowed(true, false), false);
+        eq("popup user gesture", BrowserLogic.popupAllowed(true, true), true);
+        eq("search by image", BrowserLogic.searchByImageUrl("https://x.io/a b.png")
+            .contains("lens.google.com"), true);
+        eq("escape html", BrowserLogic.escapeHtml("<a>&\""), "&lt;a&gt;&amp;&quot;");
+        String bmLine = BrowserLogic.bookmarkHtmlLine("My <Site>", "https://example.com/?a=1&b=2", "Crypto");
+        eq("bookmark html folder", bmLine.contains("data-folder=\"Crypto\""), true);
+        String[] bm = BrowserLogic.parseBookmarkHtmlLine(bmLine);
+        eq("bookmark parse url", bm[1], "https://example.com/?a=1&b=2");
+        eq("bookmark parse folder", bm[2], "Crypto");
+        eq("bookmark parse rejects js", BrowserLogic.parseBookmarkHtmlLine(
+            "<DT><A HREF=\"javascript:alert(1)\">x</A>"), null);
+        eq("backup detect", BrowserLogic.looksLikeBackupJson("{\"venomeum_backup\":1}"), true);
+        eq("backup reject", BrowserLogic.looksLikeBackupJson("{\"x\":1}"), false);
+        eq("shortcut id", BrowserLogic.shortcutId("https://www.example.com/a"), "vmh-www-example-com");
+        eq("cert summary", BrowserLogic.certSummary("example.com", "CA", "2026", "2027")
+            .contains("Issued to: example.com"), true);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

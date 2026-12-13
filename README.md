@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.3.1**, 165 KiB APK (169,052 bytes).
+Lightweight, private Android browser — **v0.4.0**, 193 KiB APK (197,724 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.3.1
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.0
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,8 +35,27 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.3.1)
+## Features (v0.4.0)
 
+- **v0.4.0 Via-gap closure (Claude audit):** ABP adblock engine
+  (`||host^` network, `##selector`/`domain##selector` cosmetic,
+  `@@` exceptions, custom filters, list subscription URL fetch/cache,
+  mark-as-ad element picker, expanded 207-host built-in list, blocked
+  count); download manager (status/progress, open/delete, location
+  setting — Android DownloadManager has no pause API, stated in-app);
+  page tools (resource sniffer, network log, page info + certificate
+  viewer, view source, save PDF, save offline .mht); gestures (edge
+  swipe back/forward, pull-to-refresh, volume-key scroll, scroll
+  top/bottom, auto-hide toolbar); privacy (third-party cookie block,
+  popup block, clear on exit, DNT + Sec-GPC headers, location/clipboard
+  prompts); long-press menu (background tab, copy, save/view image,
+  search by image); bookmark folders + HTML/JSON import/export, full
+  JSON backup export/import, homepage + launcher shortcuts; intent
+  filters (WEB_SEARCH/SEARCH, local HTML/text, SEND), set-as-default
+  browser, UA presets, custom CSS, image blocking/data saver;
+  algorithmic darkening (framework API 33+ via reflection) with CSS
+  invert fallback. Permissions stay lean: INTERNET,
+  ACCESS_NETWORK_STATE, CAMERA only.
 - Via-reference polish (v0.3.1): inspected the user-supplied Via 4.3.7 APK resources for structural metrics only (obfuscated names; common 45dp chrome, 8/12/16dp spacing scale) — no Via code/assets/icons/strings copied. 45dp translucent chrome, lighter 22sp glyphs, 40dp pill address, smaller 120dp home mark with letterspaced brand, 48dp quick-link circles/11sp labels, translucent menu sheet + tab overlay with slide-up animation, 56dp tab rows.
 
 
@@ -76,14 +95,13 @@ and empty states — never behind page content.
 - Settings (v0.3.0): flat searchable hierarchy — General, Customization,
   Privacy, Advanced, Scripts, About — pill search, flat 56dp rows with
   muted current-value sublabels; every prior setting still reachable.
-- Bookmarks, history (clear), downloads via Android DownloadManager (list).
-- Ad/tracker blocking: built-in curated host blocklist
-  (`mobile/app/src/main/assets/blocklist.txt`, subdomains included),
-  per-site toggle, blocked count per page. The list ships with the app;
-  user-imported lists are a future version.
+- Bookmarks with folders, history (clear), download manager.
+- Ad/tracker blocking: ABP engine + built-in host blocklist, custom
+  filters, subscription lists, cosmetic hiding, mark-as-ad picker,
+  per-site toggle, blocked count per page.
 - Per-site config (Via model): JavaScript on/off, desktop/mobile UA,
   adblock on/off — stored per origin.
-- Desktop mode (global + per-site), dark web content (CSS invert filter),
+- Desktop mode (global + per-site), dark web content (algorithmic darkening + CSS invert fallback),
   text zoom (85–150%).
 - Private tabs: no history/bookmark/favorite saving, not restored in
   session; closing clears cookies/site data best-effort (WebView storage is
@@ -97,8 +115,8 @@ and empty states — never behind page content.
 - Settings categories cover: search engine, homepage, JS default, adblock
   default, cookies, toolbar position, text zoom, dark web, desktop default,
   downloads/bookmarks/history, scripts/extensions, clear browsing data.
-- Security: Safe Browsing on, mixed content blocked, file/content access
-  off, **no JavaScript bridge exposed to web content** (extension injection
+- Security: Safe Browsing on, mixed content blocked, file/content access on for local
+  HTML/text intents (file-to-file access stays off), **no JavaScript bridge exposed to web content** (extension injection
   via `evaluateJavascript` only), TLS certificate errors block the page with
   a plain-language explanation (never proceed silently), external-app
   schemes need confirm showing scheme/target.
@@ -144,7 +162,8 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(89 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid).
+(144 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
+gestures, UA/privacy, bookmark HTML, backup detection).
 
 ## Credits
 
