@@ -20,7 +20,7 @@ rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res-compiled" "$OUT/gen"
   --manifest app/src/main/AndroidManifest.xml \
   -A app/src/main/assets \
   --java "$OUT/gen" \
-  --version-code 11 --version-name 0.4.5 \
+  --version-code 12 --version-name 0.4.6 \
   --min-sdk-version 26 --target-sdk-version 34 \
   "$OUT/res-compiled/res.zip"
 javac -encoding UTF-8 -source 17 -target 17 -cp "$ANDROID_JAR" -d "$OUT/classes" \
@@ -40,8 +40,8 @@ PW=$(cat "$KS_DIR/keystore-password.txt")
 mkdir -p ~/workspace/your_files
 "$BT/apksigner" sign --ks "$KS_DIR/release.keystore" --ks-key-alias venomeum \
   --ks-pass "pass:$PW" --key-pass "pass:$PW" \
-  --out ~/workspace/your_files/venomeum-browser-v0.4.5.apk "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose --print-certs ~/workspace/your_files/venomeum-browser-v0.4.5.apk
-"$BT/aapt2" dump badging ~/workspace/your_files/venomeum-browser-v0.4.5.apk | awk 'NR<=5'
-ls -lh ~/workspace/your_files/venomeum-browser-v0.4.5.apk
-sha256sum ~/workspace/your_files/venomeum-browser-v0.4.5.apk
+  --out ~/workspace/your_files/venomeum-browser-v0.4.6.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify --verbose --print-certs ~/workspace/your_files/venomeum-browser-v0.4.6.apk
+"$BT/aapt2" dump badging ~/workspace/your_files/venomeum-browser-v0.4.6.apk | awk 'NR<=5'
+ls -lh ~/workspace/your_files/venomeum-browser-v0.4.6.apk
+sha256sum ~/workspace/your_files/venomeum-browser-v0.4.6.apk

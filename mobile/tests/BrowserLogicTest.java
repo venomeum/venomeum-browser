@@ -429,6 +429,19 @@ public class BrowserLogicTest {
         eq("sensitive normal", BrowserLogic.isSensitiveExtension("Dark Reader", "{}"), false);
         eq("terms warning api", BrowserLogic.WEB_STORE_TERMS_WARNING.contains("not a supported"), true);
         eq("terms warning wallet", BrowserLogic.WEB_STORE_TERMS_WARNING.contains("wallet"), true);
+        eq("hub dyor blank", BrowserLogic.dyorSearchUrl("  ") == null, true);
+        eq("hub dyor encodes", BrowserLogic.dyorSearchUrl("a&b").contains("a%26b"), true);
+        eq("hub status next", BrowserLogic.nextTrackStatus("To do"), "Doing");
+        eq("hub status wrap", BrowserLogic.nextTrackStatus("Avoid"), "To do");
+        boolean https = true;
+        for (String[] l : BrowserLogic.CRYPTO_HUB) https &= l.length == 3 && l[2].startsWith("https://");
+        eq("hub links https", https, true);
+        boolean fHttps = true;
+        for (String[] f : BrowserLogic.FAUCETS) fHttps &= f.length == 3 && f[2].startsWith("https://");
+        eq("faucet links https", fHttps, true);
+        eq("faucet filter case", BrowserLogic.faucetMatches(new String[]{"Solana devnet SOL","Solana",""}, " SOLANA "), true);
+        eq("faucet filter miss", BrowserLogic.faucetMatches(new String[]{"Sui","Sui",""}, "base"), false);
+        eq("faucet filter blank", BrowserLogic.faucetMatches(new String[]{"Sui","Sui",""}, ""), true);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.4.5**, 225 KiB APK (230,692 bytes).
+Lightweight, private Android browser — **v0.4.6**, 229 KiB APK (234,788 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.5
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.6
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,7 +35,10 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.4.5)
+## Features (v0.4.6)
+
+- **v0.4.6 Crypto Hub (claude.ai):** home tile + Wallet/dApps entry; research, Bitcoin, DYOR/scam checks, airdrops, testnets/faucets, bounties; DYOR search; local tracker (backup included, private tabs skipped); filterable multichain testnet faucet list. No keys/signing; giveaway warning included.
+
 
 - **v0.4.5 Route A Web Store import (Claude):** opening a
   `chromewebstore.google.com/detail/…` page shows an **Install to
@@ -229,14 +232,14 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(276 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
+(285 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
 gestures, UA/privacy, bookmark HTML, backup detection).
 
 ## Credits
 
 - muse.ai — main builder
 - gemini.google.com — UI/UX
-- claude.ai — auditor
+- claude.ai — auditor, Crypto Hub, faucets
 - Inspiration (models only, no code/assets): Via (UX model),
   Kiwi Browser / Chromium (extension model, BSD-3)
 

@@ -991,6 +991,80 @@ public final class BrowserLogic {
         for (String w : words) if (hay.contains(w)) return true;
         return false;
     }
+    /** Crypto Hub: {category, label, url}. Grouped by category, in order. */
+    public static final String[][] CRYPTO_HUB = {
+        {"Research", "DefiLlama", "https://defillama.com/"},
+        {"Research", "CoinGecko", "https://www.coingecko.com/"},
+        {"Research", "Etherscan", "https://etherscan.io/"},
+        {"Research", "Solscan", "https://solscan.io/"},
+        {"Bitcoin", "mempool.space", "https://mempool.space/"},
+        {"Bitcoin", "Blockstream explorer", "https://blockstream.info/"},
+        {"Bitcoin", "BIPs", "https://github.com/bitcoin/bips"},
+        {"Bitcoin", "Bitcoin Optech", "https://bitcoinops.org/"},
+        {"Bitcoin", "Puzzle transaction list", "https://privatekeys.pw/puzzles/bitcoin-puzzle-tx"},
+        {"DYOR and safety", "Revoke approvals", "https://revoke.cash/"},
+        {"DYOR and safety", "Chainabuse scam reports", "https://www.chainabuse.com/"},
+        {"DYOR and safety", "Token Sniffer", "https://tokensniffer.com/"},
+        {"DYOR and safety", "Honeypot check", "https://honeypot.is/"},
+        {"Airdrops and giveaways", "DefiLlama airdrops", "https://defillama.com/airdrops"},
+        {"Airdrops and giveaways", "airdrops.io (unvetted listings)", "https://airdrops.io/"},
+        {"Testnets and faucets", "Testnet4 explorer", "https://mempool.space/testnet4"},
+        {"Testnets and faucets", "Signet faucet", "https://signetfaucet.com/"},
+        {"Testnets and faucets", "Circle faucet", "https://faucet.circle.com/"},
+        {"Testnets and faucets", "Google Cloud faucet", "https://cloud.google.com/application/web3/faucet"},
+        {"Bounties", "Immunefi", "https://immunefi.com/"},
+        {"Bounties", "HackerOne", "https://hackerone.com/"},
+        {"Bounties", "Superteam Earn", "https://superteam.fun/earn"},
+        {"Bounties", "Code4rena", "https://code4rena.com/"},
+    };
+    /** Testnet faucets: {network, label, url}. Test coins have no market value. */
+    public static final String[][] FAUCETS = {
+        {"Multichain", "Triangle", "https://faucet.triangleplatform.com/"},
+        {"Multichain", "Chainlink", "https://faucets.chain.link/"},
+        {"Multichain", "QuickNode", "https://faucet.quicknode.com/"},
+        {"Multichain", "Alchemy", "https://www.alchemy.com/faucets"},
+        {"Multichain", "L2 Faucet", "https://www.l2faucet.com/"},
+        {"Multichain", "Circle test USDC / EURC", "https://faucet.circle.com/"},
+        {"Directory", "Faucet status list", "https://testnetfaucets.dev/"},
+        {"Ethereum Sepolia ETH", "pk910 mining faucet", "https://sepolia-faucet.pk910.de/"},
+        {"Ethereum Hoodi ETH", "pk910 mining faucet", "https://hoodi-faucet.pk910.de/"},
+        {"Base Sepolia ETH", "Coinbase Developer Platform", "https://portal.cdp.coinbase.com/products/faucet"},
+        {"Optimism and Superchain ETH", "Optimism console", "https://console.optimism.io/faucet"},
+        {"Polygon Amoy POL", "Polygon", "https://faucet.polygon.technology/"},
+        {"BNB testnet tBNB", "BNB Chain", "https://www.bnbchain.org/en/testnet-faucet"},
+        {"Avalanche Fuji AVAX", "Core", "https://core.app/tools/testnet-faucet/"},
+        {"Monad testnet MON", "Monad", "https://faucet.monad.xyz/"},
+        {"Solana devnet SOL", "Solana", "https://faucet.solana.com/"},
+        {"Sui testnet SUI", "Sui", "https://faucet.sui.io/"},
+        {"Aptos testnet APT", "Aptos", "https://aptos.dev/network/faucet"},
+        {"Bitcoin signet sBTC", "Signet faucet", "https://signetfaucet.com/"},
+        {"XRP Ledger test XRP", "XRPL", "https://xrpl.org/resources/dev-tools/xrp-faucets"},
+        {"Cardano testnet tADA", "Cardano docs", "https://docs.cardano.org/cardano-testnets/tools/faucet"},
+        {"TRON Nile TRX", "Nile", "https://nileex.io/join/getJoinPage"},
+    };
+    /** Case-insensitive match on network or label; blank matches all. */
+    public static boolean faucetMatches(String[] f, String q) {
+        if (q == null || q.trim().isEmpty()) return true;
+        return (f[0] + " " + f[1]).toLowerCase(java.util.Locale.ROOT)
+            .contains(q.trim().toLowerCase(java.util.Locale.ROOT));
+    }
+    public static final String HUB_WARNING =
+        "A listing is not an endorsement. Real airdrops and giveaways never "
+        + "ask for your seed phrase or private key, or for you to send coins first.";
+    public static final String[] TRACK_STATUS = {"To do", "Doing", "Done", "Claimed", "Avoid"};
+    public static String nextTrackStatus(String s) {
+        for (int i = 0; i < TRACK_STATUS.length; i++)
+            if (TRACK_STATUS[i].equals(s)) return TRACK_STATUS[(i + 1) % TRACK_STATUS.length];
+        return TRACK_STATUS[0];
+    }
+    /** DYOR web search for a project name or contract address; null if blank. */
+    public static String dyorSearchUrl(String q) {
+        if (q == null || q.trim().isEmpty()) return null;
+        try {
+            return "https://duckduckgo.com/?q="
+                + java.net.URLEncoder.encode(q.trim() + " scam OR audit OR exploit", "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) { return null; }
+    }
     public static final String WEB_STORE_TERMS_WARNING =
         "Downloads use Google's update endpoint, which is not a supported "
         + "public API — Chrome Web Store terms may restrict this. "

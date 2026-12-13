@@ -97,7 +97,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.4.5 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.6 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -575,6 +575,7 @@ public class MainActivity extends Activity {
             {"Search", "https://duckduckgo.com/"},
             {"Wiki", "https://en.wikipedia.org/"},
             {"Extensions", "venomeum://extensions"},
+            {"Crypto Hub", "venomeum://crypto"},
             {"Browser", "https://github.com/venomeum/venomeum-browser"},
             {"Arc", "https://testnet.arcscan.app"},
             {"Robinhood", "https://explorer.testnet.chain.robinhood.com"},
@@ -622,6 +623,7 @@ public class MainActivity extends Activity {
             cell.setLayoutParams(glp);
             cell.setOnClickListener(v -> {
                 if (url.equals("venomeum://extensions")) extensionsDialog();
+                else if (url.equals("venomeum://crypto")) cryptoHubDialog();
                 else loadIn(cur(), url);
             });
             grid.addView(cell);
@@ -1720,6 +1722,8 @@ public class MainActivity extends Activity {
     void cryptoDialog() {
         cryptoModuleLoaded = true; // first tap pays the (tiny) build cost
         String[][] links = {
+            {"Crypto Hub", "Research, DYOR, testnets, bounties, tracker",
+                "venomeum://crypto"},
             {"Venomeum Wallet", "Signing lives there, never here",
                 "https://github.com/venomeum/venomeum-wallet"},
             {"Venomeum home", "venomeum.github.io",
@@ -1742,13 +1746,141 @@ public class MainActivity extends Activity {
             row.setClickable(true);
             row.setOnClickListener(v -> {
                 if (holder[0] != null) holder[0].dismiss();
-                loadIn(cur(), link[2]);
+                if (link[2].equals("venomeum://crypto")) cryptoHubDialog();
+                else loadIn(cur(), link[2]);
             });
             col.addView(row); col.addView(divider());
         }
         holder[0] = new AlertDialog.Builder(this).setView(col)
             .setNegativeButton("Close", null).create();
         holder[0].show();
+    }
+    private TextView hubRow(String text, int color, View.OnClickListener onClick) {
+        TextView row = tv(text, 14, color);
+        row.setMinimumHeight(dp(48)); row.setGravity(Gravity.CENTER_VERTICAL);
+        if (onClick != null) { row.setClickable(true); row.setOnClickListener(onClick); }
+        return row;
+    }
+    void cryptoHubDialog() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(col);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Crypto Hub")
+            .setView(scroll).setNegativeButton("Close", null).create();
+        col.addView(tv(BrowserLogic.HUB_WARNING, 12, MUTED));
+        EditText q = new EditText(this);
+        q.setHint("Project name or contract address");
+        q.setSingleLine(true); q.setTextColor(INK); q.setHintTextColor(MUTED);
+        col.addView(q);
+        col.addView(hubRow("\u2315  DYOR search", INK, v -> {
+            String url = BrowserLogic.dyorSearchUrl(q.getText().toString());
+            if (url == null) { toast("Type a name or address first"); return; }
+            dlg.dismiss(); loadIn(cur(), url);
+        }));
+        col.addView(hubRow("\u2611  My airdrop / testnet / bounty tracker", INK, v -> {
+            dlg.dismiss(); trackerDialog();
+        }));
+        col.addView(hubRow("\u26F2  Multichain testnet faucets", INK, v -> {
+            dlg.dismiss(); faucetDialog();
+        }));
+        String category = "";
+        for (String[] link : BrowserLogic.CRYPTO_HUB) {
+            if (!link[0].equals(category)) {
+                category = link[0];
+                TextView head = tv(category, 13, MUTED);
+                head.setPadding(0, dp(16), 0, dp(4));
+                col.addView(head); col.addView(divider());
+            }
+            col.addView(hubRow(link[1], INK, v -> { dlg.dismiss(); loadIn(cur(), link[2]); }));
+        }
+        dlg.show();
+    }
+    void faucetDialog() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(col);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Testnet faucets")
+            .setView(scroll).setNegativeButton("Close", null).create();
+        col.addView(tv("Test coins only, with no market value. Never enter a seed phrase "
+            + "or private key, or pay to claim.", 12, MUTED));
+        EditText q = new EditText(this);
+        q.setHint("Filter: solana, base, sui\u2026");
+        q.setSingleLine(true); q.setTextColor(INK); q.setHintTextColor(MUTED);
+        col.addView(q);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        col.addView(list);
+        Runnable render = () -> {
+            list.removeAllViews();
+            for (String[] f : BrowserLogic.FAUCETS) {
+                if (!BrowserLogic.faucetMatches(f, q.getText().toString())) continue;
+                list.addView(hubRow(f[0] + "\n" + f[1], INK,
+                    v -> { dlg.dismiss(); loadIn(cur(), f[2]); }));
+                list.addView(divider());
+            }
+            if (list.getChildCount() == 0)
+                list.addView(tv("No faucet listed for that. Try Multichain.", 13, MUTED));
+        };
+        q.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { render.run(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        render.run();
+        dlg.show();
+    }
+    /** Tracker: tap opens, the status line cycles, long-press removes. */
+    void trackerDialog() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(col);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Tracker")
+            .setView(scroll).setNegativeButton("Close", null).create();
+        JSONArray items = loadArray("crypto_tracker");
+        col.addView(hubRow("+  Add current page", INK, v -> {
+            Tab t = cur();
+            if (t == null || t.home || t.wv.getUrl() == null) { toast("Open a page first"); return; }
+            if (t.incognito) { toast("Private tabs are not saved"); return; }
+            if (t.wv.getUrl().length() > 2000) { toast("Address too long to track"); return; }
+            try {
+                items.put(new JSONObject().put("title", String.valueOf(t.wv.getTitle()))
+                    .put("url", t.wv.getUrl()).put("status", BrowserLogic.TRACK_STATUS[0]));
+            } catch (org.json.JSONException e) { toast("Could not add"); return; }
+            prefs.edit().putString("crypto_tracker", items.toString()).apply();
+            dlg.dismiss(); trackerDialog();
+        }));
+        if (items.length() == 0)
+            col.addView(tv("Nothing tracked yet. Open a project page, then add it here.", 13, MUTED));
+        for (int i = 0; i < items.length(); i++) {
+            final int index = i;
+            JSONObject o = items.optJSONObject(i);
+            if (o == null) continue;
+            col.addView(divider());
+            TextView title = hubRow(o.optString("title") + "\n" + o.optString("url"), INK,
+                v -> { dlg.dismiss(); loadIn(cur(), o.optString("url")); });
+            title.setMaxLines(3);
+            title.setOnLongClickListener(v -> {
+                items.remove(index);
+                prefs.edit().putString("crypto_tracker", items.toString()).apply();
+                dlg.dismiss(); trackerDialog(); return true;
+            });
+            col.addView(title);
+            TextView status = hubRow("Status: " + o.optString("status") + " (tap to change)", MUTED, null);
+            status.setOnClickListener(v -> {
+                try { o.put("status", BrowserLogic.nextTrackStatus(o.optString("status"))); }
+                catch (org.json.JSONException e) { return; }
+                prefs.edit().putString("crypto_tracker", items.toString()).apply();
+                status.setText("Status: " + o.optString("status") + " (tap to change)");
+            });
+            col.addView(status);
+        }
+        dlg.show();
     }
     String diagnosticsText() {
         long ms = coldStartMs >= 0 ? coldStartMs
@@ -2328,7 +2460,7 @@ public class MainActivity extends Activity {
         cats.add(nestedRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", this::scriptsSettings)));
-        cats.add(nestedRow("About", "Venomeum Browser v0.4.5",
+        cats.add(nestedRow("About", "Venomeum Browser v0.4.6",
             () -> settingsPage("About", this::aboutSettings)));
         settingsStack.clear();
         settingsPage("Settings", () -> cats);
@@ -2502,7 +2634,7 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(nestedRow("About Venomeum Browser", "v0.4.5 · clean-room WebView",
+        r.add(nestedRow("About Venomeum Browser", "v0.4.6 · clean-room WebView",
             this::aboutDialog));
         r.add(nestedRow("Diagnostics", "Cold start · TLDs · memory",
             () -> new AlertDialog.Builder(this).setTitle("Diagnostics")
@@ -2836,7 +2968,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.5")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.6")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
@@ -3852,6 +3984,7 @@ public class MainActivity extends Activity {
             root.put("version", "0.4.0");
             root.put("bookmarks", loadArray("bookmarks"));
             root.put("favorites", loadArray("favorites"));
+            root.put("crypto_tracker", loadArray("crypto_tracker"));
             root.put("history", loadArray("history"));
             root.put("extensions", loadArray("extensions"));
             root.put("custom_filters", prefs.getString("custom_filters", ""));
@@ -3871,6 +4004,7 @@ public class MainActivity extends Activity {
             JSONObject root = new JSONObject(text);
             if (root.optJSONArray("bookmarks") != null) saveArray("bookmarks", root.optJSONArray("bookmarks"));
             if (root.optJSONArray("favorites") != null) saveArray("favorites", root.optJSONArray("favorites"));
+            if (root.optJSONArray("crypto_tracker") != null) saveArray("crypto_tracker", root.optJSONArray("crypto_tracker"));
             if (root.optJSONArray("history") != null) saveArray("history", root.optJSONArray("history"));
             if (root.optJSONArray("extensions") != null) saveArray("extensions", root.optJSONArray("extensions"));
             prefs.edit().putString("custom_filters", root.optString("custom_filters", "")).apply();
