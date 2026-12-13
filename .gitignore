@@ -1,0 +1,5 @@
+mobile/build/
+*.apk
+.keys/
+*.keystore
+keystore-password.txt
