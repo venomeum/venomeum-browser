@@ -224,6 +224,73 @@ public class BrowserLogicTest {
         eq("settings back pops nested", BrowserLogic.settingsBackPops(2), true);
         eq("settings back dismiss root", BrowserLogic.settingsBackPops(1), false);
         eq("settings back empty", BrowserLogic.settingsBackPops(0), false);
+
+        // v0.4.3 per-site / suggestions / toolbar / gestures / session
+        eq("site kinds count", BrowserLogic.SITE_KINDS.length, 13);
+        eq("site kind wifi", BrowserLogic.isSiteKind("wifi_images"), true);
+        eq("site kind bogus", BrowserLogic.isSiteKind("nope"), false);
+        eq("images wifi on wifi", BrowserLogic.imagesAllowed(true, true, true), true);
+        eq("images wifi on mobile blocked", BrowserLogic.imagesAllowed(true, true, false), false);
+        eq("images off always", BrowserLogic.imagesAllowed(false, false, true), false);
+        eq("images normal mobile", BrowserLogic.imagesAllowed(true, false, false), true);
+        eq("suggest ddg url", BrowserLogic.suggestionUrl("duckduckgo", "a b")
+            .contains("duckduckgo.com/ac/?q=a+b"), true);
+        eq("suggest google url", BrowserLogic.suggestionUrl("google", "x")
+            .contains("suggestqueries.google.com"), true);
+        eq("suggest bing url", BrowserLogic.suggestionUrl("bing", "x")
+            .contains("api.bing.com/osjson"), true);
+        eq("suggest brave url", BrowserLogic.suggestionUrl("brave", "x")
+            .contains("search.brave.com/api/suggest"), true);
+        eq("parse ddg suggestions", BrowserLogic.parseSuggestions(
+            "[{\"phrase\":\"venomeum wallet\"},{\"phrase\":\"venomeum browser\"}]", 8).toString(),
+            "[venomeum wallet, venomeum browser]");
+        eq("parse google suggestions", BrowserLogic.parseSuggestions(
+            "[\"veno\",[\"venomeum\",\"venom\"]]", 8).toString(), "[venomeum, venom]");
+        eq("parse suggestions max", BrowserLogic.parseSuggestions(
+            "[\"q\",[\"a\",\"b\",\"c\"]]", 2).size(), 2);
+        eq("parse suggestions empty", BrowserLogic.parseSuggestions("", 8).size(), 0);
+        eq("parse suggestions null", BrowserLogic.parseSuggestions(null, 8).size(), 0);
+        java.util.List<String> cand = Arrays.asList("Venomeum Wallet",
+            "https://venomeum.github.io/", "Example", "venomeum browser");
+        eq("offline prefix first", BrowserLogic.offlineSuggestions("veno", cand, 4).get(0),
+            "Venomeum Wallet");
+        eq("offline contains", BrowserLogic.offlineSuggestions("github", cand, 4).size(), 1);
+        eq("offline short query", BrowserLogic.offlineSuggestions("v", cand, 4).size(), 0);
+        eq("merge dedupe", BrowserLogic.mergeSuggestions(
+            Arrays.asList("Venomeum", "a"), Arrays.asList("venomeum", "b"), 8).toString(),
+            "[Venomeum, a, b]");
+        eq("toolbar default order", BrowserLogic.toolbarOrder("").toString(),
+            "[back, forward, home, tabs, menu]");
+        eq("toolbar custom order", BrowserLogic.toolbarOrder("menu,tabs,back").toString(),
+            "[menu, tabs, back, forward, home]");
+        eq("toolbar bogus dropped", BrowserLogic.toolbarOrder("x,menu,menu").toString(),
+            "[menu, back, forward, home, tabs]");
+        eq("toolbar move down", BrowserLogic.moveToolbarButton(
+            BrowserLogic.toolbarOrder(""), "back", 1).toString(),
+            "[forward, back, home, tabs, menu]");
+        eq("toolbar move clamp", BrowserLogic.moveToolbarButton(
+            BrowserLogic.toolbarOrder(""), "menu", 5).get(4), "menu");
+        eq("toolbar csv roundtrip", BrowserLogic.toolbarOrderCsv(
+            BrowserLogic.toolbarOrder("tabs,menu")), "tabs,menu,back,forward,home");
+        eq("theme color ok", BrowserLogic.parseThemeColor("#112233"), 0xFF112233);
+        eq("theme color alpha", BrowserLogic.parseThemeColor("#80112233"), 0x80112233);
+        eq("theme color bad", BrowserLogic.parseThemeColor("red"), -1);
+        eq("theme color null", BrowserLogic.parseThemeColor(null), -1);
+        eq("luminance white", BrowserLogic.luminance(0xFFFFFFFF) > 0.99, true);
+        eq("luminance black", BrowserLogic.luminance(0xFF000000), 0.0);
+        eq("gesture valid", BrowserLogic.isGestureAction("tabs"), true);
+        eq("gesture invalid", BrowserLogic.isGestureAction("explode"), false);
+        eq("gesture fallback", BrowserLogic.gestureActionOr("explode", "back"), "back");
+        eq("session excludes private", BrowserLogic.sessionUrlsToSave(
+            Arrays.asList("https://a.io", "https://secret.io", "about:home"),
+            Arrays.asList(false, true, false)).toString(),
+            "[https://a.io, about:home]");
+        eq("session all private empty", BrowserLogic.sessionUrlsToSave(
+            Arrays.asList("https://secret.io"), Arrays.asList(true)).size(), 0);
+        eq("webview health ok", BrowserLogic.webViewHealthLabel(
+            "com.google.android.webview", "126").contains("OK"), true);
+        eq("webview health missing", BrowserLogic.webViewHealthLabel("", "")
+            .contains("not found"), true);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

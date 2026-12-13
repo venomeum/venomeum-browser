@@ -540,4 +540,155 @@ public final class BrowserLogic {
     }
     /** Settings back: pop a frame when nested, dismiss only at root. */
     public static boolean settingsBackPops(int stackDepth) { return stackDepth > 1; }
+
+    // ---------- v0.4.3: per-site expansion / suggestions / toolbar / gestures ----------
+    public static final String[] SITE_KINDS = {"js","desktop","adblock","cookies",
+        "third_cookies","popups","images","wifi_images","force_zoom","force_dark",
+        "night","location","external_apps"};
+    public static boolean isSiteKind(String k) {
+        if (k == null) return false;
+        for (String x : SITE_KINDS) if (x.equals(k)) return true;
+        return false;
+    }
+    /** Wi-Fi-only images: load only on unmetered/Wi-Fi; unknown network = block. */
+    public static boolean imagesAllowed(boolean allowImages, boolean wifiOnly,
+            boolean onWifiOrEthernet) {
+        return allowImages && (!wifiOnly || onWifiOrEthernet);
+    }
+    public static String suggestionUrl(String engine, String query) {
+        String q;
+        try { q = URLEncoder.encode(query == null ? "" : query, "UTF-8"); }
+        catch (UnsupportedEncodingException e) { q = query == null ? "" : query; }
+        if ("google".equals(engine))
+            return "https://suggestqueries.google.com/complete/search?client=firefox&q=" + q;
+        if ("bing".equals(engine)) return "https://api.bing.com/osjson.aspx?query=" + q;
+        if ("brave".equals(engine)) return "https://search.brave.com/api/suggest?q=" + q;
+        return "https://duckduckgo.com/ac/?q=" + q + "&type=list";
+    }
+    /** Parse DDG [{phrase}], Google/Bing/Brave [query,[...]] suggestion JSON (no org.json dependency in logic). */
+    public static java.util.List<String> parseSuggestions(String json, int max) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (json == null || max <= 0) return out;
+        String s = json.trim();
+        java.util.regex.Matcher phrase = Pattern.compile("\"phrase\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(s);
+        while (phrase.find() && out.size() < max) {
+            String v = unescapeJson(phrase.group(1)).trim();
+            if (!v.isEmpty() && !out.contains(v)) out.add(v);
+        }
+        if (!out.isEmpty()) return out;
+        // Nested array form: ["query",["s1","s2"],...] — collect strings after first.
+        java.util.regex.Matcher strs = Pattern.compile("\"((?:\\\\.|[^\"\\\\])*)\"").matcher(s);
+        boolean first = true;
+        while (strs.find() && out.size() < max) {
+            String v = unescapeJson(strs.group(1)).trim();
+            if (first) { first = false; continue; }
+            if (!v.isEmpty() && !out.contains(v) && !v.startsWith("http")) out.add(v);
+        }
+        return out;
+    }
+    static String unescapeJson(String s) {
+        return s.replace("\\\"", "\"").replace("\\/", "/")
+            .replace("\\n", " ").replace("\\\\", "\\");
+    }
+    /** Offline suggestions from history/bookmark titles+urls, prefix/contains ranked. */
+    public static java.util.List<String> offlineSuggestions(String query,
+            java.util.List<String> candidates, int max) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (query == null || candidates == null || max <= 0) return out;
+        String q = query.trim().toLowerCase();
+        if (q.length() < 2) return out;
+        for (int pass = 0; pass < 2 && out.size() < max; pass++) {
+            for (String c : candidates) {
+                if (c == null || c.trim().isEmpty() || out.contains(c.trim())) continue;
+                String lc = c.trim().toLowerCase();
+                boolean hit = pass == 0 ? lc.startsWith(q) : lc.contains(q);
+                if (hit) { out.add(c.trim()); if (out.size() >= max) break; }
+            }
+        }
+        return out;
+    }
+    public static java.util.List<String> mergeSuggestions(java.util.List<String> a,
+            java.util.List<String> b, int max) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (java.util.List<String> src : new java.util.List[]{a, b}) {
+            if (src == null) continue;
+            for (String v : src) {
+                if (v == null || v.trim().isEmpty()) continue;
+                boolean dup = false;
+                for (String o : out) if (o.equalsIgnoreCase(v.trim())) { dup = true; break; }
+                if (!dup) out.add(v.trim());
+                if (out.size() >= max) return out;
+            }
+        }
+        return out;
+    }
+    public static final String[] TOOLBAR_BUTTONS = {"back","forward","home","tabs","menu"};
+    /** Validate/normalize toolbar order CSV: known buttons once, missing appended. */
+    public static java.util.List<String> toolbarOrder(String csv) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (csv != null) for (String part : csv.split(",")) {
+            String k = part.trim().toLowerCase();
+            for (String b : TOOLBAR_BUTTONS)
+                if (b.equals(k) && !out.contains(k)) out.add(k);
+        }
+        for (String b : TOOLBAR_BUTTONS) if (!out.contains(b)) out.add(b);
+        return out;
+    }
+    public static String toolbarOrderCsv(java.util.List<String> order) {
+        return String.join(",", toolbarOrder(String.join(",", order == null
+            ? java.util.Collections.emptyList() : order)));
+    }
+    public static java.util.List<String> moveToolbarButton(java.util.List<String> order,
+            String key, int delta) {
+        java.util.List<String> out = toolbarOrder(order == null ? "" : String.join(",", order));
+        int i = out.indexOf(key);
+        if (i < 0) return out;
+        int j = Math.max(0, Math.min(out.size() - 1, i + delta));
+        out.remove(i); out.add(j, key);
+        return out;
+    }
+    /** Parse #RRGGBB / #AARRGGBB theme-color; -1 when invalid. */
+    public static int parseThemeColor(String css) {
+        if (css == null) return -1;
+        String s = css.trim();
+        if (!s.matches("#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?")) return -1;
+        try {
+            long v = Long.parseLong(s.substring(1), 16);
+            return s.length() == 7 ? (int) (0xFF000000L | v) : (int) v;
+        } catch (Exception e) { return -1; }
+    }
+    /** Relative luminance 0..1 for adaptive chrome text choice. */
+    public static double luminance(int argb) {
+        double r = ((argb >> 16) & 0xFF) / 255.0;
+        double g = ((argb >> 8) & 0xFF) / 255.0;
+        double b = (argb & 0xFF) / 255.0;
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    public static final String[] GESTURE_ACTIONS = {"back","forward","refresh","home",
+        "tabs","menu","top","bottom","none"};
+    public static boolean isGestureAction(String a) {
+        if (a == null) return false;
+        for (String x : GESTURE_ACTIONS) if (x.equals(a)) return true;
+        return false;
+    }
+    public static String gestureActionOr(String a, String fallback) {
+        return isGestureAction(a) ? a : fallback;
+    }
+    /** Session restore: private tabs are never persisted/restored. */
+    public static java.util.List<String> sessionUrlsToSave(java.util.List<String> urls,
+            java.util.List<Boolean> incognito) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (urls == null) return out;
+        for (int i = 0; i < urls.size(); i++) {
+            boolean priv = incognito != null && i < incognito.size()
+                && Boolean.TRUE.equals(incognito.get(i));
+            if (!priv && urls.get(i) != null) out.add(urls.get(i));
+        }
+        return out;
+    }
+    public static String webViewHealthLabel(String pkg, String version) {
+        if (pkg == null || pkg.isEmpty())
+            return "WebView provider not found — update Android System WebView / Chrome";
+        return pkg + (version == null || version.isEmpty() ? "" : " " + version) + " · OK";
+    }
 }

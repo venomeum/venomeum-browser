@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.4.2**, 201 KiB APK (206,055 bytes).
+Lightweight, private Android browser — **v0.4.3**, 213 KiB APK (218,343 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.2
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.3
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,8 +35,21 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.4.2)
+## Features (v0.4.3)
 
+- **v0.4.3 remaining Via gaps:** expanded per-site sheet (13 toggles:
+  JS, desktop, shield, cookies, third-party cookies, pop-ups, images,
+  Wi-Fi-only images, force zoom, force dark, night filter, location,
+  auto-open external apps — persisted per origin, private session-only,
+  reset reverts all; wallet links always confirm), search suggestions
+  (opensug-style per-engine API, 300ms debounce, history/bookmark offline
+  suggestions first, privacy toggle), toolbar customization (button
+  order + show/hide, never strands menu), adaptive toolbar color from
+  page `theme-color`, gesture mapping (edge left/right, pull, volume
+  up/down → back/forward/refresh/home/tabs/menu/top/bottom/none),
+  WebView debugging toggle for `chrome://inspect` (default off, warning
+  copy), WebView provider health check, session restore verified to
+  exclude private tabs. Tests 204/204.
 - **v0.4.2 popup polish + Privacy sheet fix:** unified popup surface
   `#171717` / 1dp `#2C2C2C` border / 16dp radius across dialogs, menus and
   sheets, consistent scrim + 150ms scale/fade; search-engine selector with
@@ -180,7 +193,7 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(144 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
+(204 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
 gestures, UA/privacy, bookmark HTML, backup detection).
 
 ## Credits

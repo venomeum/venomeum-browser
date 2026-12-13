@@ -14,6 +14,11 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Handler;
+import android.os.Looper;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
@@ -92,7 +97,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.4.2 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.3 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
  * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
@@ -157,11 +162,21 @@ public class MainActivity extends Activity {
     final Map<String, Bitmap> faviconCache = new HashMap<>();
     View customView; WebChromeClient.CustomViewCallback customViewCallback;
     View nightOverlay;
+    // v0.4.3 toolbar customization / adaptive color / suggestions
+    LinearLayout addressRow;
+    final Map<String, View> toolbarButtons = new HashMap<>();
+    LinearLayout suggestionBox;
+    final Handler uiHandler = new Handler(Looper.getMainLooper());
+    int suggestionGen;
+    Runnable pendingSuggestion;
 
     // ---------- lifecycle ----------
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("venomeum-browser", MODE_PRIVATE);
+        // v0.4.3 WebView debugging (chrome://inspect), default OFF.
+        try { WebView.setWebContentsDebuggingEnabled(
+            prefs.getBoolean("webview_debugging", false)); } catch (Exception ignored) {}
         loadBlocklist(); loadAbpRules();
         buildUi();
         Intent in = getIntent();
@@ -173,6 +188,7 @@ public class MainActivity extends Activity {
         }
         if (tabs.isEmpty()) newTab(false, prefs.getString("homepage", "about:home"));
         showTab(Math.min(current, tabs.size() - 1));
+        checkWebViewHealth();
     }
 
     @Override protected void onNewIntent(Intent in) {
@@ -211,13 +227,11 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { super.onPause(); saveSession(); }
 
     @Override public boolean onKeyDown(int code, KeyEvent e) {
-        if (prefs.getBoolean("volume_scroll", false)
-                && (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP)) {
-            Tab t = cur();
-            if (t != null && !t.home) {
-                t.wv.pageDown(code == KeyEvent.KEYCODE_VOLUME_DOWN);
-                return true;
-            }
+        if (code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP) {
+            boolean down = code == KeyEvent.KEYCODE_VOLUME_DOWN;
+            String act = prefs.getString(down ? "gesture_volume_down" : "gesture_volume_up",
+                prefs.getBoolean("volume_scroll", false) ? (down ? "bottom" : "top") : "none");
+            if (!"none".equals(act)) { runGestureAction(act); return true; }
         }
         if (code == KeyEvent.KEYCODE_BACK && customView != null) {
             exitFullscreen(); return true;
@@ -339,7 +353,7 @@ public class MainActivity extends Activity {
         progress.setMax(100); progress.setVisibility(View.GONE);
 
         // Address row: site icon, PRIVATE badge, pill address, refresh/stop.
-        LinearLayout addressRow = new LinearLayout(this);
+        addressRow = new LinearLayout(this);
         addressRow.setOrientation(LinearLayout.HORIZONTAL);
         addressRow.setBackgroundColor(Color.parseColor("#E6121212")); // translucent overlay chrome
         addressRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -380,8 +394,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(45), 1f);
         tabsBtn.setLayoutParams(tlp);
         TextView menu = iconBtn("☰", "Menu");
-        toolbar.addView(back); toolbar.addView(fwd); toolbar.addView(home);
-        toolbar.addView(tabsBtn); toolbar.addView(menu);
+        toolbarButtons.clear();
+        toolbarButtons.put("back", back); toolbarButtons.put("forward", fwd);
+        toolbarButtons.put("home", home); toolbarButtons.put("tabs", tabsBtn);
+        toolbarButtons.put("menu", menu);
+        applyToolbarCustomization();
 
         back.setOnClickListener(v -> { Tab t = cur(); if (t != null && t.wv.canGoBack()) t.wv.goBack(); });
         fwd.setOnClickListener(v -> { Tab t = cur(); if (t != null && t.wv.canGoForward()) t.wv.goForward(); });
@@ -395,10 +412,12 @@ public class MainActivity extends Activity {
         tabsBtn.setOnClickListener(v -> tabsDialog());
         menu.setOnClickListener(v -> menuDialog());
         address.setOnEditorActionListener((v, action, ev) -> {
+            hideSuggestions();
             loadIn(cur(), BrowserLogic.normalizeInput(address.getText().toString(), engine()));
             address.clearFocus();
             return true;
         });
+        attachSuggestions(address);
         address.setOnFocusChangeListener((v, focus) -> {
             if (focus) address.selectAll();
             address.setBackground(box(BG2, focus ? INK : BORDER, 24));
@@ -419,6 +438,17 @@ public class MainActivity extends Activity {
         nightOverlay.setAlpha(0f); nightOverlay.setClickable(false); nightOverlay.setFocusable(false);
         shell.addView(nightOverlay, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        suggestionBox = new LinearLayout(this);
+        suggestionBox.setOrientation(LinearLayout.VERTICAL);
+        suggestionBox.setBackground(box(POPUP_SURFACE, POPUP_BORDER, 16));
+        suggestionBox.setPadding(dp(6), dp(6), dp(6), dp(6));
+        suggestionBox.setVisibility(View.GONE);
+        suggestionBox.setClickable(true);
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(dp(12), dp(96), dp(12), dp(96));
+        slp.gravity = prefs.getBoolean("toolbar_top", false) ? Gravity.TOP : Gravity.BOTTOM;
+        shell.addView(suggestionBox, slp);
         setContentView(shell);
         applyNightFilter();
         root.requestApplyInsets();
@@ -485,9 +515,11 @@ public class MainActivity extends Activity {
         homeSearch.setOnFocusChangeListener((v, focus) ->
             homeSearch.setBackground(box(BG2, focus ? INK : BORDER, 24)));
         homeSearch.setOnEditorActionListener((v, a, e) -> {
+            hideSuggestions();
             loadIn(cur(), BrowserLogic.normalizeInput(homeSearch.getText().toString(), engine()));
             return true;
         });
+        attachSuggestions(homeSearch);
         col.addView(homeSearch);
 
         TextView ql = tv("Quick links", 13, MUTED);
@@ -640,8 +672,9 @@ public class MainActivity extends Activity {
             }
             @Override public boolean onCreateWindow(WebView v, boolean dialog,
                     boolean userGesture, Message resultMsg) {
-                if (!BrowserLogic.popupAllowed(
-                        prefs.getBoolean("block_popups", true), userGesture)) {
+                boolean allowPop = siteBool(tab, "popups", BrowserLogic.originOf(tab.url),
+                    !prefs.getBoolean("block_popups", true));
+                if (!BrowserLogic.popupAllowed(!allowPop, userGesture)) {
                     toast("Popup blocked");
                     return false;
                 }
@@ -666,6 +699,8 @@ public class MainActivity extends Activity {
             }
             @Override public void onGeolocationPermissionsShowPrompt(String origin,
                     GeolocationPermissions.Callback cb) {
+                Boolean locOverride = siteOverride(tab, "location", BrowserLogic.originOf(origin));
+                if (locOverride != null) { cb.invoke(origin, locOverride, false); return; }
                 if (!prefs.getBoolean("location_prompt", true)) { cb.invoke(origin, false, false); return; }
                 new AlertDialog.Builder(MainActivity.this)
                     .setTitle("Location request")
@@ -758,9 +793,13 @@ public class MainActivity extends Activity {
                     && !BrowserLogic.isBlockedHost(host, abpExceptions)
                     && (BrowserLogic.isBlockedHost(host, blocklist)
                         || BrowserLogic.isBlockedHost(host, abpHosts));
+                boolean allowImages = siteBool(tab, "images", origin,
+                    !prefs.getBoolean("block_images", false));
+                boolean wifiOnly = siteBool(tab, "wifi_images", origin,
+                    prefs.getBoolean("wifi_only_images", false));
+                boolean imagesOk = BrowserLogic.imagesAllowed(allowImages, wifiOnly, onWifi());
                 boolean dataBlocked = BrowserLogic.shouldBlockForData(url,
-                    prefs.getBoolean("block_images", false),
-                    prefs.getBoolean("data_saver", false), main);
+                    !imagesOk, prefs.getBoolean("data_saver", false), main);
                 synchronized (tab.netlog) {
                     tab.netlog.add(0, (blocked || dataBlocked ? "BLOCK " : "GET   ")
                         + BrowserLogic.classifyResource(url) + " " + host + " "
@@ -787,7 +826,11 @@ public class MainActivity extends Activity {
                 if (tab == cur()) address.setText(url);
                 if (!tab.incognito && (url.startsWith("http://") || url.startsWith("https://")))
                     addHistory(tab.title, url);
-                if (prefs.getBoolean("dark_web", false)) injectDark(tab);
+                if (siteBool(tab, "force_dark", BrowserLogic.originOf(url),
+                        prefs.getBoolean("dark_web", false))) injectDark(tab);
+                if (siteBool(tab, "force_zoom", BrowserLogic.originOf(url), false))
+                    injectForceZoom(tab);
+                if (tab == cur()) { applyNightFilter(); applyAdaptiveColor(tab); }
                 injectCosmeticAndCustomCss(tab, url);
                 if (prefs.getBoolean("clipboard_prompt", true)) injectClipboardGuard(tab);
                 injectExtensions(tab, url);
@@ -858,13 +901,16 @@ public class MainActivity extends Activity {
                 if (prefs.getBoolean("edge_swipe", true)) {
                     int act = BrowserLogic.edgeSwipeAction(
                         tab.touchDownX, dx, dy, wv.getWidth());
-                    if (act == -1 && wv.canGoBack()) { wv.goBack(); return true; }
-                    if (act == 1 && wv.canGoForward()) { wv.goForward(); return true; }
+                    if (act == -1) { runGestureAction(prefs.getString(
+                        "gesture_edge_left", "back")); return true; }
+                    if (act == 1) { runGestureAction(prefs.getString(
+                        "gesture_edge_right", "forward")); return true; }
                 }
                 if (prefs.getBoolean("pull_refresh", true) && tab.pullArmed
                         && BrowserLogic.isPullRefresh(dy, wv.getScrollY())
                         && Math.abs(dx) < Math.abs(dy)) {
-                    wv.reload(); toast("Refreshing"); return true;
+                    runGestureAction(prefs.getString("gesture_pull", "refresh"));
+                    return true;
                 }
             }
             return false;
@@ -895,20 +941,27 @@ public class MainActivity extends Activity {
         else prefs.edit().putBoolean("site_" + kind + "_" + origin, value).apply();
     }
     boolean hasSiteOverride(Tab tab, String origin) {
-        return siteOverride(tab, "js", origin) != null
-            || siteOverride(tab, "desktop", origin) != null
-            || siteOverride(tab, "adblock", origin) != null;
+        for (String k : BrowserLogic.SITE_KINDS)
+            if (siteOverride(tab, k, origin) != null) return true;
+        return false;
     }
     void resetSite(Tab tab, String origin) {
         if (tab.incognito) {
-            privateSite.remove("js_" + origin);
-            privateSite.remove("desktop_" + origin);
-            privateSite.remove("adblock_" + origin);
+            for (String k : BrowserLogic.SITE_KINDS) privateSite.remove(k + "_" + origin);
         } else {
-            prefs.edit().remove("site_js_" + origin)
-                .remove("site_desktop_" + origin)
-                .remove("site_adblock_" + origin).apply();
+            SharedPreferences.Editor e = prefs.edit();
+            for (String k : BrowserLogic.SITE_KINDS) e.remove("site_" + k + "_" + origin);
+            e.apply();
         }
+    }
+    boolean onWifi() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            NetworkCapabilities cap = n == null ? null : cm.getNetworkCapabilities(n);
+            return cap != null && (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                || cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+        } catch (Exception e) { return false; }
     }
 
     void applySiteSettings(Tab tab, String url) {
@@ -922,8 +975,32 @@ public class MainActivity extends Activity {
         s.setUserAgentString(desktop ? DESKTOP_UA
             : BrowserLogic.uaPreset(preset, defaultMobileUA));
         s.setTextZoom(prefs.getInt("text_zoom", 100));
-        s.setBlockNetworkImage(prefs.getBoolean("block_images", false));
-        applyDarkMode(s);
+        boolean allowImages = siteBool(tab, "images", origin,
+            !prefs.getBoolean("block_images", false));
+        boolean wifiOnly = siteBool(tab, "wifi_images", origin,
+            prefs.getBoolean("wifi_only_images", false));
+        boolean imagesOk = BrowserLogic.imagesAllowed(allowImages, wifiOnly, onWifi());
+        s.setBlockNetworkImage(!imagesOk);
+        s.setLoadsImagesAutomatically(imagesOk && !prefs.getBoolean("data_saver", false));
+        s.setJavaScriptCanOpenWindowsAutomatically(siteBool(tab, "popups", origin,
+            !prefs.getBoolean("block_popups", true)));
+        boolean forceZoom = siteBool(tab, "force_zoom", origin, false);
+        s.setSupportZoom(true); s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        if (forceZoom) s.setUseWideViewPort(false);
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(siteBool(tab, "cookies", origin,
+            prefs.getBoolean("cookies", true)));
+        cm.setAcceptThirdPartyCookies(tab.wv, siteBool(tab, "third_cookies", origin,
+            !prefs.getBoolean("block_third_cookies", true)));
+        applyDarkMode(s, siteBool(tab, "force_dark", origin,
+            prefs.getBoolean("dark_web", false)));
+        if (tab == cur()) applyNightFilter();
+    }
+    void injectForceZoom(Tab tab) {
+        tab.wv.evaluateJavascript("(function(){var m=document.querySelector('meta[name=viewport]');"
+            + "if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}"
+            + "m.content='width=device-width,initial-scale=1,user-scalable=yes,maximum-scale=5';})();", null);
     }
 
     void injectDark(Tab tab) {
@@ -957,6 +1034,7 @@ public class MainActivity extends Activity {
 
     void loadIn(Tab t, String url) {
         if (t == null) return;
+        hideSuggestions();
         if (url == null || url.equals("about:home")) {
             t.home = true; t.url = "about:home"; t.title = "Home";
             t.wv.stopLoading();
@@ -1013,7 +1091,10 @@ public class MainActivity extends Activity {
 
     void saveSession() {
         JSONArray a = new JSONArray();
-        for (Tab t : tabs) if (!t.incognito) a.put(t.url);
+        java.util.List<String> urls = new ArrayList<>();
+        java.util.List<Boolean> priv = new ArrayList<>();
+        for (Tab t : tabs) { urls.add(t.url); priv.add(t.incognito); }
+        for (String u : BrowserLogic.sessionUrlsToSave(urls, priv)) a.put(u);
         prefs.edit().putString("session", a.toString()).putInt("session_idx", current).apply();
     }
 
@@ -1113,6 +1194,16 @@ public class MainActivity extends Activity {
     }
 
     void confirmExternal(String url) {
+        Tab ct = cur();
+        String scheme0 = BrowserLogic.schemeOf(url);
+        boolean wallet0 = scheme0.contains("wallet") || scheme0.contains("venomeum")
+            || scheme0.equals("ethereum") || scheme0.equals("wc");
+        if (ct != null && !wallet0 && siteBool(ct, "external_apps",
+                BrowserLogic.originOf(ct.url), false)) {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+            catch (Exception e) { toast("No app can open this link"); }
+            return;
+        }
         String scheme = BrowserLogic.schemeOf(url);
         String host = BrowserLogic.hostOf(url);
         boolean walletish = scheme.contains("wallet") || scheme.contains("venomeum")
@@ -1534,9 +1625,14 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel", null).show();
     }
     void applyNightFilter() {
-        if (nightOverlay != null)
-            nightOverlay.setAlpha(BrowserLogic.nightFilterAlpha(
-                prefs.getInt("night_filter", 0)));
+        if (nightOverlay == null) return;
+        Tab t = cur();
+        boolean siteNight = t != null && !t.home && siteBool(t, "night",
+            BrowserLogic.originOf(t.url), prefs.getInt("night_filter", 0) > 0);
+        int pct = siteNight ? Math.max(25, prefs.getInt("night_filter", 0)) : 0;
+        // Global slider still wins when no per-site override disables it.
+        if (t == null || t.home) pct = prefs.getInt("night_filter", 0);
+        nightOverlay.setAlpha(BrowserLogic.nightFilterAlpha(pct));
     }
     void nightFilterDialog() {
         LinearLayout form = new LinearLayout(this);
@@ -1617,6 +1713,266 @@ public class MainActivity extends Activity {
             .setNegativeButton("Close", null).show();
     }
 
+    // ---------- v0.4.3: toolbar customization / adaptive / gestures ----------
+    void applyToolbarCustomization() {
+        if (toolbar == null) return;
+        toolbar.removeAllViews();
+        for (String key : BrowserLogic.toolbarOrder(prefs.getString("toolbar_order", ""))) {
+            View b = toolbarButtons.get(key);
+            if (b == null) continue;
+            if (!prefs.getBoolean("tb_show_" + key, true)) continue;
+            toolbar.addView(b);
+        }
+        if (toolbar.getChildCount() == 0 && toolbarButtons.get("menu") != null)
+            toolbar.addView(toolbarButtons.get("menu")); // never strand the user
+    }
+    void toolbarCustomizeDialog() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        col.addView(tv("Toolbar buttons — tap to show/hide, ↑↓ to reorder", 15, INK));
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        col.addView(list);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(col)
+            .setPositiveButton("Done", null).create();
+        Runnable[] render = new Runnable[1];
+        render[0] = () -> {
+            list.removeAllViews();
+            java.util.List<String> order =
+                BrowserLogic.toolbarOrder(prefs.getString("toolbar_order", ""));
+            for (String key : order) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setMinimumHeight(dp(52));
+                boolean shown = prefs.getBoolean("tb_show_" + key, true);
+                TextView lab = tv((shown ? "✓ " : "○ ") + key, 15, shown ? INK : MUTED);
+                lab.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                lab.setClickable(true);
+                lab.setOnClickListener(v -> {
+                    prefs.edit().putBoolean("tb_show_" + key, !shown).apply();
+                    applyToolbarCustomization(); render[0].run();
+                });
+                TextView up = tv("↑", 18, INK); up.setClickable(true);
+                up.setOnClickListener(v -> {
+                    prefs.edit().putString("toolbar_order", BrowserLogic.toolbarOrderCsv(
+                        BrowserLogic.moveToolbarButton(order, key, -1))).apply();
+                    applyToolbarCustomization(); render[0].run();
+                });
+                TextView down = tv("↓", 18, INK); down.setClickable(true);
+                down.setOnClickListener(v -> {
+                    prefs.edit().putString("toolbar_order", BrowserLogic.toolbarOrderCsv(
+                        BrowserLogic.moveToolbarButton(order, key, 1))).apply();
+                    applyToolbarCustomization(); render[0].run();
+                });
+                row.addView(lab); row.addView(up); row.addView(down);
+                list.addView(row); list.addView(divider());
+            }
+            TextView reset = tv("Reset toolbar", 14, MUTED);
+            reset.setClickable(true);
+            reset.setOnClickListener(v -> {
+                SharedPreferences.Editor e = prefs.edit().remove("toolbar_order");
+                for (String k : BrowserLogic.TOOLBAR_BUTTONS) e.remove("tb_show_" + k);
+                e.apply(); applyToolbarCustomization(); render[0].run();
+            });
+            list.addView(reset);
+        };
+        render[0].run();
+        dlg.show();
+    }
+    void applyAdaptiveColor(Tab tab) {
+        int fallback = Color.parseColor("#E6121212");
+        if (!prefs.getBoolean("adaptive_toolbar", false) || tab == null || tab.home) {
+            if (toolbar != null) toolbar.setBackgroundColor(fallback);
+            if (addressRow != null) addressRow.setBackgroundColor(fallback);
+            return;
+        }
+        tab.wv.evaluateJavascript(
+            "(function(){var m=document.querySelector('meta[name=\"theme-color\"]');"
+            + "return m?m.content:'';})();", value -> {
+            String css = value == null ? "" : value.replace("\"", "").trim();
+            int c = BrowserLogic.parseThemeColor(css);
+            int bg = c == -1 ? fallback
+                : Color.argb(0xE6, Color.red(c), Color.green(c), Color.blue(c));
+            if (toolbar != null) toolbar.setBackgroundColor(bg);
+            if (addressRow != null) addressRow.setBackgroundColor(bg);
+        });
+    }
+    void runGestureAction(String action) {
+        String a = BrowserLogic.gestureActionOr(action, "none");
+        Tab t = cur();
+        switch (a) {
+            case "back": if (t != null && t.wv.canGoBack()) t.wv.goBack(); break;
+            case "forward": if (t != null && t.wv.canGoForward()) t.wv.goForward(); break;
+            case "refresh": if (t != null && !t.home) { t.wv.reload(); toast("Refreshing"); } break;
+            case "home": loadIn(t, "about:home"); break;
+            case "tabs": tabsDialog(); break;
+            case "menu": menuDialog(); break;
+            case "top": if (t != null && !t.home) t.wv.pageUp(true); break;
+            case "bottom": if (t != null && !t.home) t.wv.pageDown(true); break;
+            default: break;
+        }
+    }
+    void gestureMappingDialog() {
+        String[][] slots = {
+            {"gesture_edge_left", "Edge swipe (left)", "back"},
+            {"gesture_edge_right", "Edge swipe (right)", "forward"},
+            {"gesture_pull", "Pull down", "refresh"},
+            {"gesture_volume_down", "Volume down", "none"},
+            {"gesture_volume_up", "Volume up", "none"}};
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(BG2); col.setPadding(dp(16), dp(16), dp(16), dp(16));
+        col.addView(tv("Gesture mapping — tap a gesture to change its action", 15, INK));
+        for (String[] slot : slots) {
+            TextView row = tv(slot[1] + ": "
+                + prefs.getString(slot[0], slot[2]) + "  ›", 14, INK);
+            row.setMinimumHeight(dp(52)); row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setClickable(true);
+            row.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle(slot[1])
+                .setItems(BrowserLogic.GESTURE_ACTIONS, (d, w) -> {
+                    prefs.edit().putString(slot[0], BrowserLogic.GESTURE_ACTIONS[w]).apply();
+                    if (slot[0].startsWith("gesture_volume"))
+                        prefs.edit().putBoolean("volume_scroll",
+                            !"none".equals(BrowserLogic.GESTURE_ACTIONS[w])).apply();
+                    toast(slot[1] + " → " + BrowserLogic.GESTURE_ACTIONS[w]);
+                    refreshSettings();
+                }).setNegativeButton("Cancel", null).show());
+            col.addView(row); col.addView(divider());
+        }
+        new AlertDialog.Builder(this).setView(col).setPositiveButton("Done", null).show();
+    }
+    // ---------- v0.4.3: WebView health + debugging ----------
+    String webViewHealth() {
+        try {
+            android.content.pm.PackageInfo info = WebView.getCurrentWebViewPackage();
+            if (info == null) return BrowserLogic.webViewHealthLabel("", "");
+            return BrowserLogic.webViewHealthLabel(info.packageName, info.versionName);
+        } catch (Exception e) { return BrowserLogic.webViewHealthLabel("", ""); }
+    }
+    void checkWebViewHealth() {
+        String h = webViewHealth();
+        if (h.contains("not found"))
+            new AlertDialog.Builder(this).setTitle("WebView provider missing")
+                .setMessage(h + ".\n\nVenomeum Browser needs Android System WebView "
+                    + "(or Chrome) to render pages. Update/enable it, then reopen the app. "
+                    + "Your bookmarks and settings are safe.")
+                .setPositiveButton("OK", null).show();
+    }
+    void webViewDebuggingDialog() {
+        boolean on = prefs.getBoolean("webview_debugging", false);
+        new AlertDialog.Builder(this).setTitle("WebView debugging (chrome://inspect)")
+            .setMessage(on ? "Currently ON. Turn it off when you finish debugging."
+                : "Warning: anyone with USB access to this unlocked device could inspect "
+                + "page content, cookies and scripts via chrome://inspect on a computer. "
+                + "Only enable while debugging, then turn it off. Default is off.")
+            .setPositiveButton(on ? "Turn off" : "Enable debugging", (d, w) -> {
+                boolean v = !on;
+                prefs.edit().putBoolean("webview_debugging", v).apply();
+                try { WebView.setWebContentsDebuggingEnabled(v); } catch (Exception ignored) {}
+                toast("WebView debugging " + (v ? "ON — chrome://inspect" : "OFF"));
+                refreshSettings();
+            }).setNegativeButton("Cancel", null).show();
+    }
+    // ---------- v0.4.3: search suggestions (opensug-style) ----------
+    void attachSuggestions(EditText field) {
+        field.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s2, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s2, int a, int b, int c) {
+                scheduleSuggestions(field, s2 == null ? "" : s2.toString());
+            }
+            public void afterTextChanged(Editable s2) {}
+        });
+    }
+    void hideSuggestions() {
+        suggestionGen++;
+        if (pendingSuggestion != null) uiHandler.removeCallbacks(pendingSuggestion);
+        if (suggestionBox != null) suggestionBox.setVisibility(View.GONE);
+    }
+    java.util.List<String> offlineCandidates() {
+        java.util.List<String> out = new ArrayList<>();
+        for (String key : new String[]{"history", "bookmarks", "favorites"}) {
+            JSONArray a = loadArray(key);
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) continue;
+                String title = o.optString("title", "");
+                String url = o.optString("url", "");
+                if (!title.isEmpty()) out.add(title);
+                if (!url.isEmpty()) out.add(url);
+            }
+        }
+        return out;
+    }
+    void scheduleSuggestions(EditText field, String raw) {
+        if (pendingSuggestion != null) uiHandler.removeCallbacks(pendingSuggestion);
+        String q = raw == null ? "" : raw.trim();
+        if (!field.hasFocus() || q.length() < 2
+                || q.startsWith("http://") || q.startsWith("https://")) {
+            hideSuggestions(); return;
+        }
+        int gen = ++suggestionGen;
+        // Offline (history/bookmarks) first — instant, nothing leaves device.
+        java.util.List<String> offline =
+            BrowserLogic.offlineSuggestions(q, offlineCandidates(), 4);
+        showSuggestions(offline, q);
+        if (!prefs.getBoolean("search_suggestions", true)) return;
+        pendingSuggestion = () -> {
+            String eng = engine();
+            new Thread(() -> {
+                java.util.List<String> remote = new ArrayList<>();
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(
+                        BrowserLogic.suggestionUrl(eng, q)).openConnection();
+                    conn.setConnectTimeout(4000); conn.setReadTimeout(4000);
+                    conn.setRequestProperty("User-Agent", "VenomeumBrowser/0.4.3");
+                    try (InputStream is = conn.getInputStream()) {
+                        String text = new String(readAll(is), StandardCharsets.UTF_8);
+                        remote = BrowserLogic.parseSuggestions(text, 8);
+                    }
+                } catch (Exception ignored) {
+                    // Offline fallback already shown; suggestions never block typing.
+                } finally { if (conn != null) conn.disconnect(); }
+                java.util.List<String> merged =
+                    BrowserLogic.mergeSuggestions(offline, remote, 8);
+                uiHandler.post(() -> {
+                    if (gen == suggestionGen && field.hasFocus())
+                        showSuggestions(merged, q);
+                });
+            }).start();
+        };
+        uiHandler.postDelayed(pendingSuggestion, 300); // debounce
+    }
+    void showSuggestions(java.util.List<String> items, String query) {
+        if (suggestionBox == null) return;
+        suggestionBox.removeAllViews();
+        if (items == null || items.isEmpty()) {
+            suggestionBox.setVisibility(View.GONE); return;
+        }
+        for (String item : items) {
+            TextView row = new TextView(this);
+            row.setText("⌕  " + item);
+            row.setTextColor(INK); row.setTextSize(14);
+            row.setSingleLine(true);
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(46));
+            row.setPadding(dp(12), 0, dp(12), 0);
+            row.setClickable(true);
+            row.setOnClickListener(v -> {
+                hideSuggestions();
+                loadIn(cur(), BrowserLogic.normalizeInput(item, engine()));
+            });
+            suggestionBox.addView(row);
+        }
+        suggestionBox.setVisibility(View.VISIBLE);
+        suggestionBox.bringToFront();
+    }
+
     // Per-site control bottom sheet (v0.2.1: sheet_per_site_controls.xml spec).
     void perSiteSheet() {
         Tab t = cur();
@@ -1624,13 +1980,26 @@ public class MainActivity extends Activity {
         boolean internal = t.home || BrowserLogic.isInternalUrl(t.url);
         String origin = internal ? "" : BrowserLogic.originOf(t.url);
         String host = internal ? "Venomeum home" : BrowserLogic.hostOf(t.url);
-        boolean[] initial = {
-            siteBool(t, "js", origin, prefs.getBoolean("js_default", true)),
-            siteBool(t, "desktop", origin, prefs.getBoolean("desktop_default", false)),
-            siteBool(t, "adblock", origin, prefs.getBoolean("adblock_default", true))};
+        String[] kinds = BrowserLogic.SITE_KINDS;
+        boolean[] defaults = {
+            prefs.getBoolean("js_default", true),
+            prefs.getBoolean("desktop_default", false),
+            prefs.getBoolean("adblock_default", true),
+            prefs.getBoolean("cookies", true),
+            !prefs.getBoolean("block_third_cookies", true),
+            !prefs.getBoolean("block_popups", true),
+            !prefs.getBoolean("block_images", false),
+            prefs.getBoolean("wifi_only_images", false),
+            false,
+            prefs.getBoolean("dark_web", false),
+            prefs.getInt("night_filter", 0) > 0,
+            false,
+            false};
+        boolean[] initial = new boolean[kinds.length];
+        for (int i = 0; i < kinds.length; i++)
+            initial[i] = siteBool(t, kinds[i], origin, defaults[i]);
         boolean[] state = initial.clone();
         boolean[] reloaded = {false};
-        String[] kinds = {"js", "desktop", "adblock"};
 
         View col = LayoutInflater.from(this)
             .inflate(R.layout.sheet_per_site_controls, null);
@@ -1646,14 +2015,48 @@ public class MainActivity extends Activity {
         TextView adSub = col.findViewById(R.id.tvAdblockSub);
         adSub.setText("Block known ad and telemetry hosts (blocked " + t.blocked + " here)");
 
-        Switch[] switches = {
-            col.findViewById(R.id.swJs),
-            col.findViewById(R.id.swDesktopUa),
-            col.findViewById(R.id.swAdblock)};
+        Switch[] switches = new Switch[kinds.length];
+        switches[0] = col.findViewById(R.id.swJs);
+        switches[1] = col.findViewById(R.id.swDesktopUa);
+        switches[2] = col.findViewById(R.id.swAdblock);
+        // v0.4.3 expanded per-site rows, generated into the sheet scroll area.
+        String[][] extra = {
+            {"Cookies", "Allow cookies for this site"},
+            {"Third-party cookies", "Allow cookies from other domains here"},
+            {"Pop-ups", "Allow pop-up windows here"},
+            {"Images", "Load images on this site"},
+            {"Wi-Fi-only images", "Images only on Wi-Fi / Ethernet"},
+            {"Force zoom", "Allow pinch zoom even if the page blocks it"},
+            {"Force dark", "Dark web content for this site"},
+            {"Night filter", "Warm overlay for this site"},
+            {"Location access", "Allow location without asking (off = ask/block)"},
+            {"Auto-open external apps", "Skip handoff confirm (wallet links still ask)"}};
+        LinearLayout extraBox = col.findViewById(R.id.siteExtraRows);
+        for (int i = 3; i < kinds.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(54));
+            row.setPadding(dp(16), dp(8), dp(16), dp(8));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView lab = new TextView(this);
+            lab.setText(extra[i - 3][0]); lab.setTextColor(INK); lab.setTextSize(14);
+            TextView sub = new TextView(this);
+            sub.setText(extra[i - 3][1]); sub.setTextColor(MUTED); sub.setTextSize(12);
+            texts.addView(lab); texts.addView(sub);
+            Switch sw = new Switch(this);
+            switches[i] = sw;
+            row.addView(texts); row.addView(sw);
+            if (internal) row.setAlpha(0.4f);
+            extraBox.addView(row);
+        }
         TextView reloadBtn = col.findViewById(R.id.btnReloadSite);
         TextView resetBtn = col.findViewById(R.id.btnResetSite);
         Runnable refreshFooter = () -> {
-            boolean dirty = state[0] != initial[0] || state[1] != initial[1] || state[2] != initial[2];
+            boolean dirty = !java.util.Arrays.equals(state, initial);
             reloadBtn.setVisibility(dirty && !internal ? View.VISIBLE : View.GONE);
             boolean custom = hasSiteOverride(t, origin);
             resetBtn.setEnabled(custom && !internal);
@@ -1661,12 +2064,12 @@ public class MainActivity extends Activity {
             status.setText(BrowserLogic.siteStatusLabel(t.url, custom));
         };
         int[] rowIds = {R.id.rowJs, R.id.rowUa, R.id.rowAdblock};
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < kinds.length; i++) {
             final int idx = i;
             Switch sw = switches[i];
             sw.setChecked(state[i]);
             sw.setEnabled(!internal);
-            if (internal) col.findViewById(rowIds[i]).setAlpha(0.4f);
+            if (internal && i < rowIds.length) col.findViewById(rowIds[i]).setAlpha(0.4f);
             sw.setOnCheckedChangeListener((v, checked) -> {
                 state[idx] = checked;
                 if (!internal) setSiteBool(t, kinds[idx], origin, checked);
@@ -1676,10 +2079,8 @@ public class MainActivity extends Activity {
         resetBtn.setOnClickListener(v -> {
             if (internal) return;
             resetSite(t, origin);
-            state[0] = prefs.getBoolean("js_default", true);
-            state[1] = prefs.getBoolean("desktop_default", false);
-            state[2] = prefs.getBoolean("adblock_default", true);
-            for (int i = 0; i < 3; i++) switches[i].setChecked(state[i]);
+            System.arraycopy(defaults, 0, state, 0, defaults.length);
+            for (int i = 0; i < kinds.length; i++) switches[i].setChecked(state[i]);
             refreshFooter.run();
         });
         refreshFooter.run();
@@ -1691,7 +2092,7 @@ public class MainActivity extends Activity {
             dlg.dismiss();
         });
         dlg.setOnDismissListener(d -> {
-            boolean dirty = state[0] != initial[0] || state[1] != initial[1] || state[2] != initial[2];
+            boolean dirty = !java.util.Arrays.equals(state, initial);
             if (dirty && !reloaded[0] && !t.home && !internal) {
                 applySiteSettings(t, t.url); t.wv.reload(); // auto-reload on dismiss
             }
@@ -1755,7 +2156,7 @@ public class MainActivity extends Activity {
         cats.add(nestedRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", this::scriptsSettings)));
-        cats.add(nestedRow("About", "Venomeum Browser v0.4.2",
+        cats.add(nestedRow("About", "Venomeum Browser v0.4.3",
             () -> settingsPage("About", this::aboutSettings)));
         settingsStack.clear();
         settingsPage("Settings", () -> cats);
@@ -1776,6 +2177,14 @@ public class MainActivity extends Activity {
             this::downloadLocationDialog));
         r.add(nestedRow("Downloads", loadArray("downloads").length() + " saved",
             this::downloadsDialog));
+        r.add(new SettingRow("Search suggestions",
+            prefs.getBoolean("search_suggestions", true)
+                ? "On (query sent to " + engine() + ")" : "Off (offline only)",
+            () -> togglePref("search_suggestions")));
+        r.add(nestedRow("Toolbar buttons", "Order + show/hide",
+            this::toolbarCustomizeDialog));
+        r.add(nestedRow("Gesture mapping", "Edge / pull / volume actions",
+            this::gestureMappingDialog));
         return r;
     }
     List<SettingRow> customizationSettings() {
@@ -1801,6 +2210,13 @@ public class MainActivity extends Activity {
             this::customCssDialog));
         r.add(nestedRow("User-agent preset", prefs.getString("ua_preset", "mobile"),
             this::uaPresetDialog));
+        r.add(nestedRow("Toolbar buttons", "Order + show/hide",
+            this::toolbarCustomizeDialog));
+        r.add(new SettingRow("Adaptive toolbar color",
+            prefs.getBoolean("adaptive_toolbar", false) ? "On (page theme-color)" : "Off",
+            () -> { togglePref("adaptive_toolbar"); applyAdaptiveColor(cur()); }));
+        r.add(nestedRow("Gesture mapping", "Edge / pull / volume actions",
+            this::gestureMappingDialog));
         return r;
     }
     List<SettingRow> privacySettings() {
@@ -1814,7 +2230,7 @@ public class MainActivity extends Activity {
             prefs.getBoolean("adblock_default", true) ? "On" : "Off",
             () -> prefs.edit().putBoolean("adblock_default",
                 !prefs.getBoolean("adblock_default", true)).apply()));
-        r.add(nestedRow("Per-site controls", "JS / desktop / shield per origin",
+        r.add(nestedRow("Per-site controls", "JS / cookies / images / location + more per origin",
             this::perSiteSheet));
         r.add(nestedRow("History", loadArray("history").length() + " entries",
             () -> listDialog("History", "history")));
@@ -1845,6 +2261,14 @@ public class MainActivity extends Activity {
             + (cur() == null ? 0 : cur().blocked), this::adFiltersDialog));
         r.add(new SettingRow("Clear browsing data", "History, cookies, cache, site data",
             this::clearData));
+        r.add(new SettingRow("Search suggestions",
+            prefs.getBoolean("search_suggestions", true)
+                ? "On (query sent to search engine)" : "Off (history/bookmarks only)",
+            () -> togglePref("search_suggestions")));
+        r.add(new SettingRow("Wi-Fi-only images (default)",
+            prefs.getBoolean("wifi_only_images", false) ? "On" : "Off",
+            () -> { togglePref("wifi_only_images"); Tab tb = cur();
+                if (tb != null && !tb.home) tb.wv.reload(); }));
         return r;
     }
     List<SettingRow> advancedSettings() {
@@ -1882,6 +2306,13 @@ public class MainActivity extends Activity {
             this::bookmarksDialog));
         r.add(nestedRow("Backup export/import", "Bookmarks, favorites, filters, settings",
             this::backupDialog));
+        r.add(nestedRow("Gesture mapping", "Edge / pull / volume actions",
+            this::gestureMappingDialog));
+        r.add(new SettingRow("WebView debugging (chrome://inspect)",
+            prefs.getBoolean("webview_debugging", false) ? "ON — turn off after debugging" : "Off",
+            this::webViewDebuggingDialog));
+        r.add(new SettingRow("WebView provider", webViewHealth(),
+            () -> toast(webViewHealth())));
         return r;
     }
     List<SettingRow> scriptsSettings() {
@@ -1897,7 +2328,7 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(nestedRow("About Venomeum Browser", "v0.4.2 · clean-room WebView",
+        r.add(nestedRow("About Venomeum Browser", "v0.4.3 · clean-room WebView",
             this::aboutDialog));
         r.add(closingRow("Venomeum Wallet", "Signing lives there, never here",
             () -> loadIn(cur(), "https://github.com/venomeum/venomeum-wallet")));
@@ -2225,7 +2656,7 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.2")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.3")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
@@ -2655,7 +3086,9 @@ public class MainActivity extends Activity {
 
     // ---------- v0.4.1: dark mode ----------
     void applyDarkMode(WebSettings s) {
-        boolean dark = prefs.getBoolean("dark_web", false);
+        applyDarkMode(s, prefs.getBoolean("dark_web", false));
+    }
+    void applyDarkMode(WebSettings s, boolean dark) {
         // Framework algorithmic darkening (API 33+) via reflection so older
         // devices never link the method; CSS invert stays the fallback.
         try {

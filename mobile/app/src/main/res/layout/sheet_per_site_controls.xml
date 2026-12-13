@@ -101,6 +101,15 @@
         </LinearLayout>
         <Switch android:id="@+id/swAdblock" android:layout_width="wrap_content" android:layout_height="wrap_content" />
     </LinearLayout>
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="270dp">
+        <LinearLayout
+            android:id="@+id/siteExtraRows"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
     <TextView
         android:id="@+id/tvPrivateNote"
         android:layout_width="match_parent"
