@@ -792,7 +792,98 @@ public final class BrowserLogic {
     public static String webViewHealthLabel(String pkg, String version) {
         if (pkg == null || pkg.isEmpty())
             return "WebView provider not found — update Android System WebView / Chrome";
-        return pkg + (version == null || version.isEmpty() ? "" : " " + version) + " · OK";
+        String base = pkg + (version == null || version.isEmpty() ? "" : " " + version);
+        if (isWebViewOutdated(version))
+            return base + " · UPDATE NEEDED (fixed in " + WEBVIEW_FIXED_VERSION + ")";
+        return base + " · OK";
+    }
+
+    // ---------- v0.4.7: outdated WebView warning + content-access audit ----------
+    /** First Android System WebView version fixing the use-after-free flaw. */
+    public static final String WEBVIEW_FIXED_VERSION = "159.0.8154.58";
+    /**
+     * Content-access audit outcome (Android 18 opt-in default): every
+     * setting is explicit in code, never left to a platform default.
+     * File + content access stay ON only because the browser must open
+     * local HTML/text files handed to it via file:// and content://
+     * intents (manifest intent filters). The dangerous escalations stay
+     * OFF: a file:// page may not read other files, and no page gets
+     * universal cross-origin file access. Cleartext stays allowed at
+     * manifest level because a browser must load http:// sites the user
+     * explicitly navigates to; mixed content inside https pages is
+     * still NEVER_ALLOW in MainActivity.
+     */
+    public static final boolean ALLOW_FILE_ACCESS = true;
+    public static final boolean ALLOW_CONTENT_ACCESS = true;
+    public static final boolean ALLOW_FILE_ACCESS_FROM_FILE_URLS = false;
+    public static final boolean ALLOW_UNIVERSAL_ACCESS_FROM_FILE_URLS = false;
+    public static final String CONTENT_ACCESS_AUDIT =
+        "File/content access explicit ON for local file intents; "
+        + "file-to-file and universal file access explicit OFF; "
+        + "cleartext allowed only for user-navigated http sites, "
+        + "mixed content never allowed.";
+
+    /** Numeric dotted-version compare; null if either side unparseable. */
+    public static Integer compareVersions(String a, String b) {
+        long[] x = parseVersion(a), y = parseVersion(b);
+        if (x == null || y == null) return null;
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            long xi = i < x.length ? x[i] : 0, yi = i < y.length ? y[i] : 0;
+            if (xi != yi) return xi < yi ? -1 : 1;
+        }
+        return 0;
+    }
+    static long[] parseVersion(String v) {
+        if (v == null) return null;
+        String t = v.trim();
+        // Keep the leading dotted-numeric part; ignore suffixes like
+        // "-beta" or build metadata after '+'.
+        int end = 0;
+        while (end < t.length()
+                && (Character.isDigit(t.charAt(end)) || t.charAt(end) == '.')) end++;
+        if (end == 0) return null;
+        String[] parts = t.substring(0, end).split("\\.");
+        long[] out = new long[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].isEmpty()) return null;
+            try { out[i] = Long.parseLong(parts[i]); }
+            catch (NumberFormatException e) { return null; }
+        }
+        return out;
+    }
+    /** True only when version is known AND below the fixed version. */
+    public static boolean isWebViewOutdated(String version) {
+        Integer c = compareVersions(version, WEBVIEW_FIXED_VERSION);
+        return c != null && c < 0;
+    }
+    /** Warning text, or null when no warning should show. */
+    public static String webViewWarningText(String pkg, String version) {
+        if (!isWebViewOutdated(version)) return null;
+        String name = (pkg != null && pkg.contains("chrome"))
+            ? "Chrome / Android System WebView" : "Android System WebView";
+        return "⚠ Update " + name + ": version " + version
+            + " is below " + WEBVIEW_FIXED_VERSION
+            + ", which fixes a use-after-free security flaw. "
+            + "Browsing still works, but update as soon as you can.";
+    }
+    /** Play Store deep link for the current WebView provider package. */
+    public static String webViewUpdateMarketUrl(String pkg) {
+        return "market://details?id=" + webViewProviderPackage(pkg);
+    }
+    public static String webViewUpdateHttpsUrl(String pkg) {
+        return "https://play.google.com/store/apps/details?id="
+            + webViewProviderPackage(pkg);
+    }
+    static String webViewProviderPackage(String pkg) {
+        if (pkg != null && pkg.matches("[A-Za-z0-9_.]+")) return pkg;
+        return "com.google.android.webview";
+    }
+    /** Show warning unless dismissed this session or snoozed (remind-later). */
+    public static boolean shouldShowWebViewWarning(String version,
+            boolean dismissedThisSession, long remindAfterMs, long nowMs) {
+        return isWebViewOutdated(version) && !dismissedThisSession
+            && nowMs >= remindAfterMs;
     }
 
     // ---------- v0.4.5 Route A: Web Store import for extension-lite ----------

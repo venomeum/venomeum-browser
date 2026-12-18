@@ -288,7 +288,7 @@ public class BrowserLogicTest {
         eq("session all private empty", BrowserLogic.sessionUrlsToSave(
             Arrays.asList("https://secret.io"), Arrays.asList(true)).size(), 0);
         eq("webview health ok", BrowserLogic.webViewHealthLabel(
-            "com.google.android.webview", "126").contains("OK"), true);
+            "com.google.android.webview", "159.0.8154.58").contains("OK"), true);
         eq("webview health missing", BrowserLogic.webViewHealthLabel("", "")
             .contains("not found"), true);
 
@@ -442,6 +442,49 @@ public class BrowserLogicTest {
         eq("faucet filter case", BrowserLogic.faucetMatches(new String[]{"Solana devnet SOL","Solana",""}, " SOLANA "), true);
         eq("faucet filter miss", BrowserLogic.faucetMatches(new String[]{"Sui","Sui",""}, "base"), false);
         eq("faucet filter blank", BrowserLogic.faucetMatches(new String[]{"Sui","Sui",""}, ""), true);
+        // v0.4.7 outdated WebView warning (fixed 159.0.8154.58)
+        eq("wv fixed const", BrowserLogic.WEBVIEW_FIXED_VERSION, "159.0.8154.58");
+        eq("wv below", BrowserLogic.isWebViewOutdated("159.0.8154.57"), true);
+        eq("wv below major", BrowserLogic.isWebViewOutdated("143.0.7499.34"), true);
+        eq("wv at fixed", BrowserLogic.isWebViewOutdated("159.0.8154.58"), false);
+        eq("wv above", BrowserLogic.isWebViewOutdated("160.0.1.2"), false);
+        eq("wv above patch", BrowserLogic.isWebViewOutdated("159.0.8154.59"), false);
+        eq("wv unknown null", BrowserLogic.isWebViewOutdated(null), false);
+        eq("wv unknown empty", BrowserLogic.isWebViewOutdated(""), false);
+        eq("wv unknown text", BrowserLogic.isWebViewOutdated("unknown"), false);
+        eq("wv short below", BrowserLogic.isWebViewOutdated("159.0"), true);
+        eq("wv suffix below", BrowserLogic.isWebViewOutdated("158.0.1.1-beta"), true);
+        eq("wv cmp eq", BrowserLogic.compareVersions("159.0.8154.58", "159.0.8154.58"), 0);
+        eq("wv cmp unknown", BrowserLogic.compareVersions("x", "159.0.8154.58"), null);
+        eq("wv warn below", BrowserLogic.webViewWarningText(
+            "com.google.android.webview", "143.0.1.1") != null, true);
+        eq("wv warn names fixed", BrowserLogic.webViewWarningText(
+            "com.google.android.webview", "143.0.1.1").contains("159.0.8154.58"), true);
+        eq("wv warn quiet at", BrowserLogic.webViewWarningText(
+            "com.google.android.webview", "159.0.8154.58"), null);
+        eq("wv warn quiet unknown", BrowserLogic.webViewWarningText(
+            "com.google.android.webview", ""), null);
+        eq("wv health outdated", BrowserLogic.webViewHealthLabel(
+            "com.google.android.webview", "143.0.1.1").contains("UPDATE NEEDED"), true);
+        eq("wv health ok", BrowserLogic.webViewHealthLabel(
+            "com.google.android.webview", "159.0.8154.58").contains("OK"), true);
+        eq("wv market url", BrowserLogic.webViewUpdateMarketUrl(
+            "com.google.android.webview"), "market://details?id=com.google.android.webview");
+        eq("wv https url", BrowserLogic.webViewUpdateHttpsUrl("com.android.chrome"),
+            "https://play.google.com/store/apps/details?id=com.android.chrome");
+        eq("wv market fallback", BrowserLogic.webViewUpdateMarketUrl("bad pkg!"),
+            "market://details?id=com.google.android.webview");
+        eq("wv show", BrowserLogic.shouldShowWebViewWarning("143.0.1.1", false, 0, 1000), true);
+        eq("wv dismissed", BrowserLogic.shouldShowWebViewWarning("143.0.1.1", true, 0, 1000), false);
+        eq("wv snoozed", BrowserLogic.shouldShowWebViewWarning("143.0.1.1", false, 2000, 1000), false);
+        eq("wv snooze over", BrowserLogic.shouldShowWebViewWarning("143.0.1.1", false, 2000, 2000), true);
+        eq("wv current quiet", BrowserLogic.shouldShowWebViewWarning("159.0.8154.58", false, 0, 1000), false);
+        // v0.4.7 content-access audit explicit settings
+        eq("audit file on", BrowserLogic.ALLOW_FILE_ACCESS, true);
+        eq("audit content on", BrowserLogic.ALLOW_CONTENT_ACCESS, true);
+        eq("audit file-from-file off", BrowserLogic.ALLOW_FILE_ACCESS_FROM_FILE_URLS, false);
+        eq("audit universal off", BrowserLogic.ALLOW_UNIVERSAL_ACCESS_FROM_FILE_URLS, false);
+        eq("audit text", BrowserLogic.CONTENT_ACCESS_AUDIT.contains("explicit OFF"), true);
         System.out.println(pass + " passed, " + fail + " failed");
         if (fail > 0) System.exit(1);
     }

@@ -1,8 +1,8 @@
 # Venomeum Browser ✌
 
-Lightweight, private Android browser — **v0.4.6**, 229 KiB APK (234,788 bytes).
+Lightweight, private Android browser — **v0.4.7**, 233 KiB APK (238,884 bytes).
 
-- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.6
+- Download: https://github.com/venomeum/venomeum-browser/releases/tag/v0.4.7
 - Package: `io.venomeum.browser` · Android 8.0+ (API 26) · target SDK 34
 
 ## Honest architecture (read this first)
@@ -35,7 +35,22 @@ halftone theme: pitch-black `#060606` / `#0A0A0A`, surfaces `#121212` /
 The halftone snake victory-hand motif appears only on home/new-tab, About,
 and empty states — never behind page content.
 
-## Features (v0.4.6)
+## Features (v0.4.7)
+
+- **v0.4.7 WebView security update:** warns inside the app (home banner,
+  startup dialog, Settings → Advanced/About) when Android System WebView
+  is below **159.0.8154.58**, the version fixing a use-after-free flaw.
+  Update button opens the Play Store page for your WebView provider;
+  Remind later snoozes 24h, Dismiss hides for the session. Browsing is
+  never blocked, and the warning stays quiet at/above the fixed version
+  or when the version is unknown.
+- **Content-access audit (Android 18 opt-in default):** every setting is
+  explicit in code, never left to a platform default. File + content
+  access stay ON only to open local HTML/text handed to the browser via
+  `file://`/`content://` intents; file-to-file access and universal
+  cross-origin file access are explicit OFF. Cleartext stays allowed
+  only for `http://` sites you navigate to; mixed content inside https
+  pages is still never allowed. No feature removed. Tests 317/317.
 
 - **v0.4.6 Crypto Hub (claude.ai):** home tile + Wallet/dApps entry; research, Bitcoin, DYOR/scam checks, airdrops, testnets/faucets, bounties; DYOR search; local tracker (backup included, private tabs skipped); filterable multichain testnet faucet list. No keys/signing; giveaway warning included.
 
@@ -232,13 +247,14 @@ java -cp mobile/build/test-classes BrowserLogicTest
 ```
 
 Tests cover URL-vs-search, match patterns, and blocklist host matching
-(285 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
+(317 checks: URL-vs-search, match patterns, blocklist, per-site precedence, tab-limit recovery/eviction priority/open-in-current, extension-lite validation, find/zoom, monograms, settings search, menu paging, quick-link grid, ABP parsing/cosmetic, downloads/resources,
 gestures, UA/privacy, bookmark HTML, backup detection).
 
 ## Credits
 
 - muse.ai — main builder
 - gemini.google.com — UI/UX
+- grok.com — UI/UX
 - claude.ai — auditor, Crypto Hub, faucets
 - Inspiration (models only, no code/assets): Via (UX model),
   Kiwi Browser / Chromium (extension model, BSD-3)

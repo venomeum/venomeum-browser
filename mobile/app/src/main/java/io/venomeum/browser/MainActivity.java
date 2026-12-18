@@ -97,10 +97,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Venomeum Browser v0.4.6 — original clean-room WebView browser.
+ * Venomeum Browser v0.4.7 — original clean-room WebView browser.
  * UX model inspired by Via (lightweight, per-site config); extension model
  * inspired by Kiwi (extension-lite subset). No Via/Kiwi/Chromium code.
- * Credits: muse.ai main builder, gemini.google.com UI/UX, claude.ai auditor.
+ * Credits: muse.ai main builder, gemini.google.com + grok.com UI/UX,
+ * claude.ai auditor.
  */
 public class MainActivity extends Activity {
     static final int MAX_TABS = 12;
@@ -175,6 +176,7 @@ public class MainActivity extends Activity {
     long coldStartMs = -1;
     boolean cryptoModuleLoaded; // wallet/dApp links built only on demand
     boolean applyingCompletion;
+    boolean webViewWarningDismissed; // v0.4.7: per-session dismiss
     String normalize(String raw) {
         return BrowserLogic.normalizeInput(raw, engine(), tldSet);
     }
@@ -542,6 +544,7 @@ public class MainActivity extends Activity {
         TextView sub = tv("Lightweight · private · extension-lite", 12, MUTED);
         sub.setGravity(Gravity.CENTER); sub.setPadding(0, dp(2), 0, dp(16));
         col.addView(sub);
+        addWebViewWarningBanner(col);
 
         homeSearch = new EditText(this);
         homeSearch.setHint("Search or type URL");
@@ -687,8 +690,15 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(prefs.getBoolean("js_default", true));
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true); // local HTML/text intents; file->file access stays off
-        s.setAllowContentAccess(true);
+        // v0.4.7 content-access audit (Android 18 opt-in default): explicit,
+        // never platform-default. File/content ON only for local file:// and
+        // content:// intents; file-to-file + universal file access OFF.
+        s.setAllowFileAccess(BrowserLogic.ALLOW_FILE_ACCESS);
+        s.setAllowContentAccess(BrowserLogic.ALLOW_CONTENT_ACCESS);
+        s.setAllowFileAccessFromFileURLs(
+            BrowserLogic.ALLOW_FILE_ACCESS_FROM_FILE_URLS);
+        s.setAllowUniversalAccessFromFileURLs(
+            BrowserLogic.ALLOW_UNIVERSAL_ACCESS_FROM_FILE_URLS);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         if (Build.VERSION.SDK_INT >= 26) s.setSafeBrowsingEnabled(true);
         s.setSupportZoom(true); s.setSupportMultipleWindows(true);
@@ -722,6 +732,15 @@ public class MainActivity extends Activity {
                 }
                 // target=_blank / window.open: internal-link trigger (v0.2.1).
                 WebView transport = new WebView(MainActivity.this);
+                // v0.4.7 audit: same explicit content-access posture.
+                transport.getSettings().setAllowFileAccess(
+                    BrowserLogic.ALLOW_FILE_ACCESS);
+                transport.getSettings().setAllowContentAccess(
+                    BrowserLogic.ALLOW_CONTENT_ACCESS);
+                transport.getSettings().setAllowFileAccessFromFileURLs(
+                    BrowserLogic.ALLOW_FILE_ACCESS_FROM_FILE_URLS);
+                transport.getSettings().setAllowUniversalAccessFromFileURLs(
+                    BrowserLogic.ALLOW_UNIVERSAL_ACCESS_FROM_FILE_URLS);
                 transport.setWebViewClient(new WebViewClient() {
                     @Override public boolean shouldOverrideUrlLoading(
                             WebView tv, WebResourceRequest req) {
@@ -2147,12 +2166,102 @@ public class MainActivity extends Activity {
     }
     void checkWebViewHealth() {
         String h = webViewHealth();
-        if (h.contains("not found"))
+        if (h.contains("not found")) {
             new AlertDialog.Builder(this).setTitle("WebView provider missing")
                 .setMessage(h + ".\n\nVenomeum Browser needs Android System WebView "
                     + "(or Chrome) to render pages. Update/enable it, then reopen the app. "
                     + "Your bookmarks and settings are safe.")
                 .setPositiveButton("OK", null).show();
+            return;
+        }
+        // v0.4.7: outdated WebView (use-after-free fixed in
+        // 159.0.8154.58) — warn, never block browsing.
+        String warn = webViewWarningText();
+        if (warn != null && BrowserLogic.shouldShowWebViewWarning(
+                webViewVersion(), webViewWarningDismissed,
+                prefs.getLong("webview_warn_after", 0),
+                System.currentTimeMillis()))
+            new AlertDialog.Builder(this)
+                .setTitle("Update Android System WebView")
+                .setMessage(warn)
+                .setPositiveButton("Update now", (d, w) -> openWebViewUpdate())
+                .setNeutralButton("Remind later", (d, w) -> {
+                    prefs.edit().putLong("webview_warn_after",
+                        System.currentTimeMillis() + 24L * 3600 * 1000).apply();
+                    rebuildHome(); showTab(current);
+                })
+                .setNegativeButton("Dismiss", (d, w) -> {
+                    webViewWarningDismissed = true;
+                    rebuildHome(); showTab(current);
+                }).show();
+    }
+    String webViewPackage() {
+        try {
+            android.content.pm.PackageInfo info = WebView.getCurrentWebViewPackage();
+            return info == null ? "" : info.packageName;
+        } catch (Exception e) { return ""; }
+    }
+    String webViewVersion() {
+        try {
+            android.content.pm.PackageInfo info = WebView.getCurrentWebViewPackage();
+            return info == null ? "" : info.versionName;
+        } catch (Exception e) { return ""; }
+    }
+    String webViewWarningText() {
+        return BrowserLogic.webViewWarningText(webViewPackage(), webViewVersion());
+    }
+    void openWebViewUpdate() {
+        String pkg = webViewPackage();
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                Uri.parse(BrowserLogic.webViewUpdateMarketUrl(pkg))));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(BrowserLogic.webViewUpdateHttpsUrl(pkg))));
+            } catch (Exception e2) {
+                toast("Open Play Store and update Android System WebView to "
+                    + BrowserLogic.WEBVIEW_FIXED_VERSION + " or newer");
+            }
+        }
+    }
+    /** v0.4.7 home banner; quiet when WebView is current/unknown. */
+    void addWebViewWarningBanner(LinearLayout col) {
+        String warn = webViewWarningText();
+        if (warn == null || !BrowserLogic.shouldShowWebViewWarning(
+                webViewVersion(), webViewWarningDismissed,
+                prefs.getLong("webview_warn_after", 0),
+                System.currentTimeMillis())) return;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(box(SURFACE, BORDER, 12));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMargins(0, 0, 0, dp(14));
+        card.setLayoutParams(clp);
+        TextView msg = tv(warn, 13, INK);
+        card.addView(msg);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(10), 0, 0);
+        Button update = btn("Update now");
+        update.setOnClickListener(v -> openWebViewUpdate());
+        Button later = btn("Remind later");
+        later.setOnClickListener(v -> {
+            prefs.edit().putLong("webview_warn_after",
+                System.currentTimeMillis() + 24L * 3600 * 1000).apply();
+            rebuildHome(); showTab(current);
+        });
+        Button dismiss = btn("Dismiss");
+        dismiss.setOnClickListener(v -> {
+            webViewWarningDismissed = true;
+            rebuildHome(); showTab(current);
+        });
+        row.addView(update); row.addView(later); row.addView(dismiss);
+        card.addView(row);
+        col.addView(card);
     }
     void webViewDebuggingDialog() {
         boolean on = prefs.getBoolean("webview_debugging", false);
@@ -2460,7 +2569,7 @@ public class MainActivity extends Activity {
         cats.add(nestedRow("Scripts", loadArray("extensions").length()
             + " extension-lite installed",
             () -> settingsPage("Scripts", this::scriptsSettings)));
-        cats.add(nestedRow("About", "Venomeum Browser v0.4.6",
+        cats.add(nestedRow("About", "Venomeum Browser v0.4.7",
             () -> settingsPage("About", this::aboutSettings)));
         settingsStack.clear();
         settingsPage("Settings", () -> cats);
@@ -2616,7 +2725,8 @@ public class MainActivity extends Activity {
             prefs.getBoolean("webview_debugging", false) ? "ON — turn off after debugging" : "Off",
             this::webViewDebuggingDialog));
         r.add(new SettingRow("WebView provider", webViewHealth(),
-            () -> toast(webViewHealth())));
+            () -> { if (webViewWarningText() != null) openWebViewUpdate();
+                    else toast(webViewHealth()); }));
         return r;
     }
     List<SettingRow> scriptsSettings() {
@@ -2634,8 +2744,12 @@ public class MainActivity extends Activity {
     }
     List<SettingRow> aboutSettings() {
         List<SettingRow> r = new ArrayList<>();
-        r.add(nestedRow("About Venomeum Browser", "v0.4.6 · clean-room WebView",
+        r.add(nestedRow("About Venomeum Browser", "v0.4.7 · clean-room WebView",
             this::aboutDialog));
+        r.add(new SettingRow("WebView security", webViewHealth()
+            + " · fixed " + BrowserLogic.WEBVIEW_FIXED_VERSION,
+            () -> { if (webViewWarningText() != null) openWebViewUpdate();
+                    else toast(webViewHealth()); }));
         r.add(nestedRow("Diagnostics", "Cold start · TLDs · memory",
             () -> new AlertDialog.Builder(this).setTitle("Diagnostics")
                 .setMessage(diagnosticsText())
@@ -2968,13 +3082,15 @@ public class MainActivity extends Activity {
     }
 
     void aboutDialog() {
-        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.6")
+        new AlertDialog.Builder(this).setTitle("Venomeum Browser v0.4.7")
             .setMessage("✌ VENOMEUM\n\nOriginal clean-room WebView browser.\n"
                 + "UX model inspired by Via (lightweight, per-site config). "
                 + "Extension model inspired by Kiwi Browser (extension-lite subset). "
                 + "Not a Via fork, not Chromium; no Via/Kiwi code or assets copied.\n\n"
                 + "Theme: Venomeum Wallet selective monochrome halftone.\n\n"
-                + "Credits:\nmuse.ai — main builder\ngemini.google.com — UI/UX\nclaude.ai — auditor\n\n"
+                + "Credits:\nmuse.ai — main builder\ngemini.google.com — UI/UX\ngrok.com — UI/UX\nclaude.ai — auditor\n\n"
+                + "WebView security: " + webViewHealth() + "\n"
+                + BrowserLogic.CONTENT_ACCESS_AUDIT + "\n\n"
                 + "Wallet boundary: no keys are held in this browser and it never signs. Signing happens in Venomeum Wallet — check approvals there.\n\n"
                 + diagnosticsText() + "\n"
                 + "https://github.com/venomeum/venomeum-wallet")

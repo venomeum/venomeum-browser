@@ -17,6 +17,10 @@
         </intent>
     </queries>
 
+    <!-- v0.4.7 audit: cleartext explicit ON only so user-navigated
+         http:// sites load; mixed content in https pages is
+         NEVER_ALLOW in code. Content/file access explicit in
+         BrowserLogic (Android 18 opt-in default). -->
     <application
         android:label="Venomeum Browser"
         android:icon="@drawable/ic_launcher"
